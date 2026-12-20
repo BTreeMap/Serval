@@ -1,209 +1,244 @@
-//! Tolerant `{{variable}}` substitution engine.
+//! Tolerant `{{variable}}` substitution.
 //!
-//! The grammar is deliberately tiny: a placeholder is `{{` followed by one or
-//! more of `[a-zA-Z0-9_]`, followed by `}}`. A deterministic scanner recognizes
-//! placeholders in `O(N)` worst-case time and `O(1)` auxiliary scanner state,
-//! with no backtracking. Any placeholder whose key is absent from the supplied
-//! variables is left **verbatim** — this is the "tolerant rendering" guarantee
-//! the Data Plane depends on.
+//! A placeholder is `{{`, one or more of `[a-zA-Z0-9_]`, then `}}`. A
+//! placeholder whose key the query does not supply stays as written.
+//!
+//! A template is compiled once, when its snippet enters the cache. Rendering
+//! then never scans or copies literal text: with `Q` query bytes, `K` distinct
+//! keys and `P` placeholders it costs `O(Q log K + P)` and yields slices of the
+//! source and of the decoded values.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use memchr::memmem::Finder;
 
-/// SIMD-accelerated searcher for the grammar's only fixed delimiter.
 static OPENER: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"{{"));
 
-trait Resolver {
-    fn resolve<'a>(&'a mut self, key: &str) -> Option<&'a str>;
+#[derive(Debug)]
+struct Placeholder {
+    /// Byte range of the whole `{{key}}` in the source.
+    span: Range<u32>,
+    /// Index into [`Template::keys`].
+    key: u32,
 }
 
-struct DictResolver<'r, 'v>(&'r HashMap<Cow<'v, str>, Cow<'v, str>>);
-
-impl Resolver for DictResolver<'_, '_> {
-    fn resolve<'a>(&'a mut self, key: &str) -> Option<&'a str> {
-        self.0.get(key).map(AsRef::as_ref)
-    }
+/// The placeholders of one source text. Offsets refer to that text, so a
+/// template must only be used with the source it was compiled from.
+#[derive(Debug, Default)]
+pub struct Template {
+    placeholders: Box<[Placeholder]>,
+    /// Distinct keys as ranges into the source, sorted by key text.
+    keys: Box<[Range<u32>]>,
 }
 
-/// Parses the query lazily on the first syntactically valid placeholder.
-struct QueryResolver<'q> {
-    query: &'q str,
-    variables: Option<HashMap<Cow<'q, str>, Cow<'q, str>>>,
-}
-
-impl<'q> QueryResolver<'q> {
-    fn new(query: &'q str) -> Self {
-        Self {
-            query,
-            variables: None,
-        }
-    }
-
-    fn variables(&mut self) -> &HashMap<Cow<'q, str>, Cow<'q, str>> {
-        if self.variables.is_none() {
-            self.variables = Some(form_urlencoded::parse(self.query.as_bytes()).collect());
-        }
-        self.variables.as_ref().expect("variables just initialized")
-    }
-}
-
-impl Resolver for QueryResolver<'_> {
-    fn resolve<'a>(&'a mut self, key: &str) -> Option<&'a str> {
-        self.variables().get(key).map(AsRef::as_ref)
-    }
-}
+/// One decoded value per distinct key of a template, `None` where the query
+/// does not name the key.
+#[derive(Default)]
+pub struct Values<'q>(Vec<Option<Cow<'q, str>>>);
 
 #[inline]
 fn is_key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// Scan `template` once, allocating only after the first actual substitution.
-///
-/// `cursor` never moves backwards. [`Finder`] skips delimiter-free spans with
-/// architecture-optimized substring search. A failed candidate advances past
-/// its first `{`, allowing an overlapping opener such as the second byte of
-/// `{{{key}}` to match. Search ranges never overlap except for that one-byte
-/// fallback, and bytes inspected while validating a failed key are crossed at
-/// most once more by the finder. Recognition therefore remains worst-case
-/// `O(N)` even for malformed input. String slices are formed only at ASCII
-/// delimiter/key boundaries, which are always UTF-8 boundaries.
-fn render_with<'t>(template: &'t str, mut resolver: impl Resolver) -> Cow<'t, str> {
-    let bytes = template.as_bytes();
-    let mut cursor = 0;
-    let mut copied_until = 0;
-    let mut output: Option<String> = None;
-
-    while let Some(relative_opener) = OPENER.find(&bytes[cursor..]) {
-        let opener = cursor + relative_opener;
-        let key_start = opener + 2;
-        let mut key_end = key_start;
-        while key_end < bytes.len() && is_key_byte(bytes[key_end]) {
-            key_end += 1;
+impl Template {
+    /// Find every placeholder in `source`. One forward pass, worst case
+    /// `O(N)`: a failed candidate advances past its first `{`, so the opener
+    /// inside `{{{key}}` is still found, and no byte is validated twice.
+    #[must_use]
+    pub fn compile(source: &str) -> Self {
+        let bytes = source.as_bytes();
+        if u32::try_from(bytes.len()).is_err() {
+            return Self::default();
+        }
+        let mut found: Vec<(Range<u32>, Range<u32>)> = Vec::new();
+        let mut cursor = 0;
+        while let Some(relative) = OPENER.find(&bytes[cursor..]) {
+            let opener = cursor + relative;
+            let key_start = opener + 2;
+            let mut key_end = key_start;
+            while key_end < bytes.len() && is_key_byte(bytes[key_end]) {
+                key_end += 1;
+            }
+            let valid = key_end > key_start && bytes[key_end..].starts_with(b"}}");
+            if !valid {
+                cursor = opener + 1;
+                continue;
+            }
+            cursor = key_end + 2;
+            found.push((
+                opener as u32..cursor as u32,
+                key_start as u32..key_end as u32,
+            ));
         }
 
-        let valid = key_end > key_start
-            && key_end + 1 < bytes.len()
-            && bytes[key_end] == b'}'
-            && bytes[key_end + 1] == b'}';
-        if !valid {
-            cursor = opener + 1;
-            continue;
+        let text = |range: &Range<u32>| &source[range.start as usize..range.end as usize];
+        let mut keys: Vec<Range<u32>> = Vec::new();
+        let mut first_seen: HashMap<&str, u32> = HashMap::new();
+        let mut key_of: Vec<u32> = Vec::with_capacity(found.len());
+        for (_, key) in &found {
+            let index = *first_seen.entry(text(key)).or_insert_with(|| {
+                keys.push(key.clone());
+                keys.len() as u32 - 1
+            });
+            key_of.push(index);
+        }
+        let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+        order.sort_unstable_by_key(|&i| text(&keys[i as usize]));
+        let mut rank = vec![0u32; keys.len()];
+        for (position, &original) in order.iter().enumerate() {
+            rank[original as usize] = position as u32;
         }
 
-        let placeholder_end = key_end + 2;
-        let key = &template[key_start..key_end];
-        if let Some(value) = resolver.resolve(key) {
-            let rendered = output.get_or_insert_with(|| String::with_capacity(template.len()));
-            rendered.push_str(&template[copied_until..opener]);
-            rendered.push_str(value);
-            copied_until = placeholder_end;
+        Self {
+            placeholders: found
+                .into_iter()
+                .zip(key_of)
+                .map(|((span, _), key)| Placeholder {
+                    span,
+                    key: rank[key as usize],
+                })
+                .collect(),
+            keys: order.iter().map(|&i| keys[i as usize].clone()).collect(),
         }
-        cursor = placeholder_end;
     }
 
-    match output {
-        Some(mut rendered) => {
-            rendered.push_str(&template[copied_until..]);
-            Cow::Owned(rendered)
-        }
-        None => Cow::Borrowed(template),
+    /// Whether the source has no placeholder, so no query can change it.
+    #[must_use]
+    pub fn is_static(&self) -> bool {
+        self.placeholders.is_empty()
     }
-}
 
-/// Render `template`, replacing every `{{key}}` whose `key` is present in
-/// `variables` with the corresponding value. Unmatched placeholders are emitted
-/// unchanged as literal text.
-///
-/// Placeholder recognition is worst-case `O(N)` in the template length. With
-/// standard expected `HashMap` behavior, complete rendering is expected
-/// `O(N + O)`, where `O` is the emitted output length: hashing and comparing a
-/// key costs `O(key.len())`, but valid placeholders are disjoint, so their
-/// total key bytes are bounded by `N`. Adversarial hash collisions are outside
-/// this expected bound.
-///
-/// Returns `Cow::Borrowed(template)` when no substitution occurs, avoiding any
-/// heap allocation. The caller may then serve the original bytes directly (e.g.
-/// via `bytes::Bytes::from_owner`) rather than copying.
-#[must_use]
-pub fn render<'a>(
-    template: &'a str,
-    variables: &HashMap<Cow<'_, str>, Cow<'_, str>>,
-) -> Cow<'a, str> {
-    render_with(template, DictResolver(variables))
-}
+    /// Heap bytes held, for cache accounting.
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.placeholders) + std::mem::size_of_val(&*self.keys)
+    }
 
-/// Render `template` against the raw query string, parsing the query lazily only
-/// if the scanner sees a syntactically valid placeholder.
-///
-/// With query length `Q` and output length `O`, complete rendering is expected
-/// `O(N + Q + O)` under standard expected `HashMap` behavior. This includes
-/// hashing and equality over all query and placeholder key bytes; adversarial
-/// collisions can exceed the expected bound. The lexical scan itself retains a
-/// deterministic `O(N)` bound.
-#[must_use]
-pub fn render_query<'a>(template: &'a str, query: &str) -> Cow<'a, str> {
-    render_with(template, QueryResolver::new(query))
+    /// Decode `query` and keep the values this template's keys ask for. A
+    /// repeated key takes its last value.
+    #[must_use]
+    pub fn resolve<'q>(&self, source: &str, query: &'q str) -> Values<'q> {
+        let mut values = vec![None; self.keys.len()];
+        if !values.is_empty() {
+            for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+                // A pair without escapes is its own decoding, so it is
+                // borrowed. Any other goes through `form_urlencoded`.
+                let escaped = pair.bytes().any(|byte| byte == b'%' || byte == b'+');
+                let (key, value) = if escaped {
+                    let Some(decoded) = form_urlencoded::parse(pair.as_bytes()).next() else {
+                        continue;
+                    };
+                    decoded
+                } else {
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    (Cow::Borrowed(key), Cow::Borrowed(value))
+                };
+                let found = self.keys.binary_search_by(|range| {
+                    source[range.start as usize..range.end as usize].cmp(&*key)
+                });
+                if let Ok(index) = found {
+                    values[index] = Some(value);
+                }
+            }
+        }
+        Values(values)
+    }
+
+    /// Emit the rendered output piece by piece, in order: literal spans of
+    /// `source` and supplied values. Empty pieces are skipped. With no value
+    /// supplied this emits `source` whole, once.
+    pub fn render<'a>(
+        &self,
+        source: &'a str,
+        values: &'a Values<'_>,
+        mut emit: impl FnMut(&'a [u8]),
+    ) {
+        let bytes = source.as_bytes();
+        let mut copied_until = 0;
+        for placeholder in &self.placeholders {
+            let Some(value) = &values.0[placeholder.key as usize] else {
+                continue;
+            };
+            let literal = &bytes[copied_until..placeholder.span.start as usize];
+            if !literal.is_empty() {
+                emit(literal);
+            }
+            if !value.is_empty() {
+                emit(value.as_bytes());
+            }
+            copied_until = placeholder.span.end as usize;
+        }
+        if copied_until < bytes.len() {
+            emit(&bytes[copied_until..]);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::borrow::Cow::{Borrowed, Owned};
 
-    fn vars<'a>(pairs: &[(&'a str, &'a str)]) -> HashMap<Cow<'a, str>, Cow<'a, str>> {
-        pairs
-            .iter()
-            .map(|(k, v)| (Cow::Borrowed(*k), Cow::Borrowed(*v)))
-            .collect()
+    /// Render through the public path. The flag says whether the output is the
+    /// source itself, untouched.
+    fn render_query(source: &str, query: &str) -> (String, bool) {
+        let template = Template::compile(source);
+        let values = template.resolve(source, query);
+        let mut pieces: Vec<&[u8]> = Vec::new();
+        template.render(source, &values, |piece| pieces.push(piece));
+        let untouched = pieces.len() <= 1 && pieces.iter().all(|p| p.len() == source.len());
+        let out = String::from_utf8(pieces.concat()).unwrap();
+        (out, untouched)
+    }
+
+    fn render(source: &str, pairs: &[(&str, &str)]) -> (String, bool) {
+        let query: String = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        render_query(source, &query)
     }
 
     #[test]
     fn substitutes_known_keys() {
-        let out = render("port={{port}}", &vars(&[("port", "8080")]));
-        assert_eq!(out, "port=8080");
+        assert_eq!(render("port={{port}}", &[("port", "8080")]).0, "port=8080");
     }
 
     #[test]
     fn leaves_unknown_keys_literal() {
-        // Acceptance criterion: tolerant rendering.
-        let out = render("{{uuid}} on {{port}}", &vars(&[("port", "8080")]));
+        let (out, _) = render("{{uuid}} on {{port}}", &[("port", "8080")]);
         assert_eq!(out, "{{uuid}} on 8080");
     }
 
     #[test]
-    fn empty_variables_leaves_template_intact() {
-        let out = render("{{a}}{{b}}", &vars(&[]));
-        assert_eq!(out, "{{a}}{{b}}");
-        assert!(matches!(out, Borrowed(_)));
+    fn empty_variables_leave_template_intact() {
+        assert_eq!(render("{{a}}{{b}}", &[]), ("{{a}}{{b}}".to_owned(), true));
     }
 
     #[test]
     fn ignores_malformed_placeholders() {
-        // Hyphen is not part of the key grammar, so this is not a placeholder.
-        let out = render("{{ not-a-key }}", &vars(&[("not", "x")]));
+        let (out, _) = render("{{ not-a-key }}", &[("not", "x")]);
         assert_eq!(out, "{{ not-a-key }}");
     }
 
     #[test]
     fn handles_adjacent_and_repeated_keys() {
-        let out = render("{{x}}{{x}}-{{y}}", &vars(&[("x", "1"), ("y", "2")]));
+        let (out, _) = render("{{x}}{{x}}-{{y}}", &[("x", "1"), ("y", "2")]);
         assert_eq!(out, "11-2");
     }
 
     #[test]
     fn passes_through_text_without_placeholders() {
-        let out = render("plain text, no braces", &vars(&[("x", "1")]));
-        assert_eq!(out, "plain text, no braces");
-        assert!(matches!(out, Borrowed(_)));
+        let source = "plain text, no braces";
+        assert!(Template::compile(source).is_static());
+        assert_eq!(render(source, &[("x", "1")]), (source.to_owned(), true));
     }
 
     #[test]
-    fn render_query_decodes_and_dedupes() {
-        let out = render_query(
+    fn decodes_values_and_takes_the_last_of_a_repeated_key() {
+        let (out, _) = render_query(
             "{{name}} on {{port}}",
             "port=8080&name=hello%20world&port=9090",
         );
@@ -211,15 +246,8 @@ mod tests {
     }
 
     #[test]
-    fn render_query_leaves_unknown_keys_literal() {
-        let out = render_query("{{uuid}} on {{port}}", "port=8080");
-        assert_eq!(out, "{{uuid}} on 8080");
-    }
-
-    #[test]
-    fn ownership_tracks_actual_substitution() {
-        let variables = vars(&[("known", "value")]);
-        for template in [
+    fn output_is_the_source_unless_a_key_is_supplied() {
+        for source in [
             "plain",
             "{{unknown}}",
             "{{}}",
@@ -228,17 +256,17 @@ mod tests {
             "{{ space }}",
             "{{café}}",
         ] {
-            assert!(
-                matches!(render(template, &variables), Borrowed(_)),
-                "expected borrowed output for {template:?}"
-            );
+            let (out, untouched) = render(source, &[("known", "value")]);
+            assert!(untouched && out == source, "{source:?}");
         }
-        assert!(matches!(render("{{known}}", &variables), Owned(_)));
+        assert_eq!(
+            render("{{known}}", &[("known", "value")]),
+            ("value".to_owned(), false)
+        );
     }
 
     #[test]
     fn preserves_malformed_and_overlapping_braces() {
-        let variables = vars(&[("x", "1")]);
         let cases = [
             ("", ""),
             ("{", "{"),
@@ -252,40 +280,54 @@ mod tests {
             ("{{x}}}", "1}"),
             ("{{x}}{{x}}", "11"),
         ];
-        for (template, expected) in cases {
-            assert_eq!(render(template, &variables), expected, "input {template:?}");
+        for (source, expected) in cases {
+            assert_eq!(
+                render(source, &[("x", "1")]).0,
+                expected,
+                "input {source:?}"
+            );
         }
     }
 
     #[test]
     fn accepts_every_key_character_and_preserves_unicode_text() {
-        let variables = vars(&[("_Az09_", "✓")]);
-        assert_eq!(render("π={{_Az09_}} 世界", &variables), "π=✓ 世界");
+        let (out, _) = render("π={{_Az09_}} 世界", &[("_Az09_", "✓")]);
+        assert_eq!(out, "π=✓ 世界");
     }
 
     #[test]
     fn mixed_unknown_and_known_placeholders_preserve_literal_spans() {
-        let variables = vars(&[("x", "1"), ("y", "2")]);
-        assert_eq!(
-            render("a{{missing}}b{{x}}c{{unknown}}d{{y}}e", &variables),
-            "a{{missing}}b1c{{unknown}}d2e"
+        let (out, _) = render(
+            "a{{missing}}b{{x}}c{{unknown}}d{{y}}e",
+            &[("x", "1"), ("y", "2")],
         );
+        assert_eq!(out, "a{{missing}}b1c{{unknown}}d2e");
     }
 
     #[test]
-    fn query_renderer_handles_empty_and_encoded_values() {
-        assert_eq!(
-            render_query("{{path}}/{{empty}}/{{missing}}", "path=a%2Fb&empty="),
-            "a/b//{{missing}}"
-        );
-        assert!(matches!(render_query("{{missing}}", ""), Borrowed(_)));
+    fn handles_empty_and_encoded_values() {
+        let (out, _) = render_query("{{path}}/{{empty}}/{{missing}}", "path=a%2Fb&empty=");
+        assert_eq!(out, "a/b//{{missing}}");
+        assert!(render_query("{{missing}}", "").1);
     }
 
     #[test]
-    fn long_malformed_input_is_preserved_without_allocation() {
-        let template = format!("{{{{{}-not-a-key}}}}", "a".repeat(100_000));
-        let out = render(&template, &vars(&[("a", "x")]));
-        assert_eq!(out, template);
-        assert!(matches!(out, Borrowed(_)));
+    fn long_malformed_input_is_preserved() {
+        let source = format!("{{{{{}-not-a-key}}}}", "a".repeat(100_000));
+        assert!(Template::compile(&source).is_static());
+        assert_eq!(render(&source, &[("a", "x")]), (source.clone(), true));
+    }
+
+    #[test]
+    fn many_keys_resolve_through_the_sorted_index() {
+        let source: String = (0..200).rev().map(|i| format!("{{{{k{i}}}}},")).collect();
+        let pairs: Vec<(String, String)> =
+            (0..200).map(|i| (format!("k{i}"), i.to_string())).collect();
+        let pairs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let expected: String = (0..200).rev().map(|i| format!("{i},")).collect();
+        assert_eq!(render(&source, &pairs).0, expected);
     }
 }

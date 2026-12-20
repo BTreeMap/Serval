@@ -81,6 +81,16 @@ impl RouteId {
         self.0.as_str()
     }
 
+    /// The id as an array. Arrays of a known length are compared and copied
+    /// in place, without a call into libc.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; ID_LEN] {
+        self.0
+            .as_bytes()
+            .try_into()
+            .expect("a parsed id is ID_LEN bytes")
+    }
+
     /// Yield an owned string. Used only on cold Control Plane response paths,
     /// never on the Data Plane hot path.
     #[must_use]

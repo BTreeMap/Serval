@@ -1,396 +1,512 @@
-//! The Data Plane: public, extreme-throughput snippet delivery.
+//! The Data Plane: public snippet delivery over HTTP/1.1.
 //!
-//! The hot path is GET-only and deliberately minimal:
+//! One request costs one `recv`, one `writev` and no heap allocation when the
+//! snippet is cached and has no placeholder to fill. The steps, in order:
 //!
-//! 1. **Stateless admission gate** — verify the route-id MAC; reject forgeries
-//!    before touching the cache or the database.
-//! 2. **Immutable shortcut** — if the client already holds the exact
-//!    content-addressed version (`If-None-Match: "<id>"`), return `304`
-//!    immediately with no cache or database work.
-//! 3. **Read-through cache** — a single [`DeliveryCache::get_or_load`] resolves
-//!    a hit or coalesces concurrent misses into one 1-RTT `fetch_for_delivery`.
-//!    A present entry is always current: the Control Plane invalidates it on
-//!    every write, so there is no TTL, staleness window, or background refresh.
-//! 4. **Conditional GET** — compute the strong ETag from the cached
-//!    `target_hash` and raw query; return `304` if `If-None-Match` matches,
-//!    else render and serve `200`.
+//! 1. Parse the request head in place ([`http::parse`]).
+//! 2. Admission: the id must be well formed and carry a valid MAC. Anything
+//!    else is a `404` before any cache or database work.
+//! 3. A content id whose `If-None-Match` names it is a `304` at once.
+//! 4. Find the entry: the worker's own reference first, then the shared
+//!    cache. A miss loads on the runtime that owns the database connections
+//!    and is shared by concurrent requests.
+//! 5. Compare the validator, then answer `304`, or `200` with the body sent
+//!    as slices of the cached content and of the query values.
 //!
-//! Freshness rests entirely on Control Plane invalidation, which requires both
-//! planes to share one cache handle in one process (see [`crate::cache`]).
+//! With the worker's own reference, steps 4 and 5 and the `writev` are one
+//! synchronous call that writes no memory another core reads.
 
+mod http;
+
+use std::future::Future;
+use std::io::{self, IoSlice};
 use std::sync::Arc;
+use std::time::Duration;
 
-use bytes::Bytes;
-
-use axum::Router;
-use axum::extract::{Path, RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use tower_http::set_header::SetResponseHeaderLayer;
+use arrayvec::ArrayVec;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::cache::CachedSnippet;
-use crate::crypto::ID_LEN;
 use crate::db::models::{CacheMode, RouteId};
-use crate::renderer;
+use crate::renderer::Values;
 use crate::state::DeliveryState;
+use http::{Fields, Parsed, Request, Status, Tag};
 
-/// Build the Data Plane router. Two shapes resolve the same route: a bare id,
-/// and an id followed by a cosmetic filename whose extension drives the MIME
-/// type. The id itself is never affected by the filename — the content address
-/// stays pure.
-///
-/// Every response carries a hardened, content-agnostic set of security headers.
-/// Delivered snippets are untrusted, attacker-influenceable bytes (the query
-/// string is reflected into templates), so the public plane refuses to let a
-/// browser treat them as an active document: MIME sniffing is disabled, a
-/// `default-src 'none'; sandbox` CSP neutralizes any script/embedding, and
-/// `no-referrer` keeps the secret-bearing capability URL out of the `Referer`
-/// header.
-pub fn router(state: DeliveryState) -> Router {
-    Router::new()
-        .route("/{id}", get(deliver_bare))
-        .route("/{id}/{filename}", get(deliver_named))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::REFERRER_POLICY,
-            HeaderValue::from_static("no-referrer"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; sandbox"),
-        ))
-        .with_state(state)
+/// How long a connection may sit between requests.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a client may take to send one request head.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Body pieces sent as separate slices; further pieces are joined first.
+const MAX_PIECES: usize = 64;
+
+/// Accept connections on `listener` until `shutdown` resolves, then let open
+/// connections finish the request they are answering.
+pub async fn serve(
+    listener: TcpListener,
+    state: DeliveryState,
+    shutdown: impl Future<Output = ()>,
+) {
+    let state = Arc::new(state);
+    let (stop, stopped) = watch::channel(false);
+    let (open, mut all_closed) = mpsc::channel::<()>(1);
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            () = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nodelay(true);
+                    tokio::spawn(connection(stream, state.clone(), stopped.clone(), open.clone()));
+                }
+                Err(error) => {
+                    // Usually out of file descriptors: give closes a moment.
+                    tracing::warn!(%error, "data plane accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            },
+        }
+    }
+    drop(listener);
+    let _ = stop.send(true);
+    drop(open);
+    let _ = all_closed.recv().await;
 }
 
-/// Why a delivery load failed. Modeled as an error so the cache never stores a
-/// negative result (see [`crate::cache::DeliveryCache::get_or_load`]).
-enum LoadError {
-    NotFound,
-    Database(sqlx::Error),
-}
-
-async fn deliver_bare(
-    State(state): State<DeliveryState>,
-    Path(id): Path<String>,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-) -> Response {
-    deliver(&state, &id, None, query.as_deref(), &headers).await
-}
-
-async fn deliver_named(
-    State(state): State<DeliveryState>,
-    Path((id, filename)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-) -> Response {
-    deliver(&state, &id, Some(&filename), query.as_deref(), &headers).await
-}
-
-/// Shared delivery logic for both route shapes.
-async fn deliver(
+/// Run one single-threaded [`serve`] loop per listener, each on its own
+/// thread. With one `SO_REUSEPORT` listener per CPU, a connection stays on the
+/// core that accepted it. Workers stop once `stop` turns true.
+pub fn spawn_workers(
+    listeners: Vec<std::net::TcpListener>,
     state: &DeliveryState,
-    raw_id: &str,
-    filename: Option<&str>,
-    query: Option<&str>,
-    headers: &HeaderMap,
-) -> Response {
-    // Reject anything that is not a well-formed 64-char id without touching the
-    // database. The structural check (length, then charset) sheds malformed
-    // junk before the id is materialized — and before the keyed-MAC verify
-    // below — so it is the cheap pre-gate. Indistinguishable from "not found".
-    let Ok(id) = RouteId::parse(raw_id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-
-    // Stateless admission gate: a valid id carries a keyed MAC over its prefix.
-    // Forged or enumerated ids fail this constant-time check and are rejected
-    // here — before any cache or database work — collapsing the DoS
-    // amplification vector. Still indistinguishable from "not found".
-    if !state.signer.verify(raw_id) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
-    let raw_query = query.unwrap_or("").as_bytes();
-    let inm = headers.get(header::IF_NONE_MATCH);
-
-    // Immutable shortcut: for content-addressed ids the ETag is just `"<id>"`.
-    // Compare in bytes, preserving the previous OWS tolerance without building
-    // a temporary String on every conditional request.
-    if let Some(v) = inm
-        && immutable_etag_matches(v, raw_id)
-    {
-        return build_not_modified(
-            immutable_etag(raw_id),
-            cache_control_for(CacheMode::Immutable),
-        );
-    }
-
-    // Read-through the cache: a hit returns immediately; concurrent misses are
-    // coalesced into a single 1-RTT load. A present entry is always current
-    // because the Control Plane invalidates on every write.
-    let repo = state.repo.clone();
-    // `RouteId` is `Copy`, so the loader closure captures its own inline copy
-    // (a 64-byte stack memcpy) with no allocation or refcount.
-    let load_id = id;
-    let loaded = state
-        .cache
-        .get_or_load(&id, move || async move {
-            match repo.fetch_for_delivery(&load_id).await {
-                Ok(Some(record)) => Ok(CachedSnippet::from(record)),
-                Ok(None) => Err(LoadError::NotFound),
-                Err(e) => Err(LoadError::Database(e)),
-            }
+    stop: &watch::Receiver<bool>,
+) -> io::Result<Vec<std::thread::JoinHandle<()>>> {
+    listeners
+        .into_iter()
+        .enumerate()
+        .map(|(index, listener)| {
+            let (state, mut stop) = (state.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name(format!("serval-data-{index}"))
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("data plane runtime");
+                    runtime.block_on(async move {
+                        let listener =
+                            TcpListener::from_std(listener).expect("data plane listener");
+                        let stopped = async move {
+                            let _ = stop.wait_for(|&stop| stop).await;
+                        };
+                        serve(listener, state, stopped).await;
+                    });
+                })
         })
-        .await;
-
-    let snippet = match loaded {
-        Ok(s) => s,
-        Err(e) => return load_error_response(&e),
-    };
-
-    let etag = compute_etag(
-        raw_id,
-        snippet.cache_mode,
-        &snippet.target_hash,
-        raw_query,
-        state,
-    );
-    if let Some(v) = inm
-        && etag_matches(v, &etag)
-    {
-        return build_not_modified(etag, cache_control_for(snippet.cache_mode));
-    }
-    build_ok(snippet, filename, query, etag)
+        .collect()
 }
 
-/// Map a load failure to a response, logging only genuine database errors.
-fn load_error_response(err: &Arc<LoadError>) -> Response {
-    match err.as_ref() {
-        LoadError::NotFound => StatusCode::NOT_FOUND.into_response(),
-        LoadError::Database(e) => {
-            tracing::error!(error = %e, "data plane delivery query failed");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+async fn connection(
+    mut stream: TcpStream,
+    state: Arc<DeliveryState>,
+    mut stop: watch::Receiver<bool>,
+    _open: mpsc::Sender<()>,
+) {
+    let mut buf = vec![0u8; 4096];
+    let (mut start, mut filled) = (0, 0);
+    let mut head = Vec::with_capacity(512);
+    let mut draining = *stop.borrow();
+    // One timer per connection. It is re-armed when it fires early, not on
+    // every request, so a busy connection costs no timer work.
+    let mut deadline = Instant::now() + IDLE_TIMEOUT;
+    let mut head_began: Option<Instant> = None;
+    let timer = tokio::time::sleep_until(deadline);
+    // Made once: a new `changed` per request would take the lock that all
+    // connections of all workers share.
+    let stopped = stop.changed();
+    tokio::pin!(timer, stopped);
+
+    loop {
+        match http::parse(&buf[start..filled]) {
+            Parsed::Complete(request, len) => {
+                let close = draining || !request.keep_alive;
+                if respond(&stream, &state, &request, &mut head, close)
+                    .await
+                    .is_err()
+                    || close
+                {
+                    return;
+                }
+                start += len;
+                if start == filled {
+                    (start, filled) = (0, 0);
+                }
+                head_began = None;
+                deadline = Instant::now() + IDLE_TIMEOUT;
+                continue;
+            }
+            Parsed::Refused(status) => {
+                let _ = plain(&stream, &mut head, status, true).await;
+                return;
+            }
+            Parsed::Partial => {}
+        }
+        if draining && start == filled {
+            return;
+        }
+        if filled - start >= http::MAX_HEAD {
+            let _ = plain(&stream, &mut head, Status::HeadersTooLarge, true).await;
+            return;
+        }
+        if start > 0 {
+            buf.copy_within(start..filled, 0);
+            (start, filled) = (0, filled - start);
+        }
+        if filled == buf.len() {
+            buf.resize((buf.len() * 2).min(http::MAX_HEAD), 0);
+        }
+        if filled > 0 {
+            let limit = *head_began.get_or_insert_with(Instant::now) + HEAD_TIMEOUT;
+            if limit < deadline {
+                deadline = limit;
+                timer.as_mut().reset(deadline);
+            }
+        }
+
+        tokio::select! {
+            biased;
+            // `read`, not `try_read`: after a short read tokio knows the
+            // socket is drained and skips the `recv` that would say so.
+            read = stream.read(&mut buf[filled..]) => match read {
+                Ok(0) | Err(_) => return,
+                Ok(read) => filled += read,
+            },
+            () = &mut timer => {
+                if Instant::now() >= deadline {
+                    return;
+                }
+                timer.as_mut().reset(deadline);
+            }
+            _ = &mut stopped, if !draining => draining = true,
         }
     }
 }
 
-/// A newtype that lets an `Arc<CachedSnippet>` be wrapped in
-/// `bytes::Bytes::from_owner`, giving a zero-copy `Bytes` view over content
-/// already on the heap.
-struct CachedSnippetBody(Arc<CachedSnippet>);
-impl AsRef<[u8]> for CachedSnippetBody {
-    fn as_ref(&self) -> &[u8] {
-        self.0.content.as_bytes()
-    }
-}
-
-/// Build a `200 OK` response rendering the snippet against the query variables.
-fn build_ok(
-    snippet: Arc<CachedSnippet>,
-    filename: Option<&str>,
-    query: Option<&str>,
-    etag: HeaderValue,
-) -> Response {
-    let body: Bytes = match query {
-        Some(query) if !query.is_empty() => match renderer::render_query(&snippet.content, query) {
-            std::borrow::Cow::Borrowed(_) => {
-                Bytes::from_owner(CachedSnippetBody(Arc::clone(&snippet)))
-            }
-            std::borrow::Cow::Owned(s) => Bytes::from(s),
-        },
-        _ => Bytes::from_owner(CachedSnippetBody(Arc::clone(&snippet))),
-    };
-    let content_type = resolve_content_type(filename, &snippet.content_type);
-    let cc = cache_control_for(snippet.cache_mode);
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, cc),
-            (header::ETAG, etag),
-        ],
-        body,
-    )
-        .into_response()
-}
-
-/// Build a `304 Not Modified` response.
-fn build_not_modified(etag: HeaderValue, cache_control: HeaderValue) -> Response {
-    let mut resp = StatusCode::NOT_MODIFIED.into_response();
-    resp.headers_mut().insert(header::ETAG, etag);
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, cache_control);
-    resp
-}
-
-/// Compute the strong ETag for a delivery response.
-///
-/// * **Immutable** ids: `"<id>"` — the id itself is the content address.
-/// * **Mutable** routes: `signer.etag_bytes(target_hash, raw_query)` — a keyed hash
-///   under a key distinct from the route-id MAC, so the serving hash is never
-///   derivable from the ETag.
-fn compute_etag(
-    raw_id: &str,
-    mode: CacheMode,
-    target_hash: &str,
-    raw_query: &[u8],
+/// Answer one request.
+async fn respond(
+    stream: &TcpStream,
     state: &DeliveryState,
-) -> HeaderValue {
-    match mode {
-        CacheMode::Immutable => immutable_etag(raw_id),
-        CacheMode::Mutable => mutable_etag(target_hash, raw_query, state),
+    request: &Request<'_>,
+    head: &mut Vec<u8>,
+    close: bool,
+) -> io::Result<()> {
+    let (path, query) = request
+        .target
+        .split_once('?')
+        .unwrap_or((request.target, ""));
+    let Some((raw_id, filename)) = split_path(path) else {
+        return plain(stream, head, Status::NotFound, close).await;
+    };
+    // Shape first, then the keyed MAC: a forged or enumerated id stops here,
+    // and looks the same as one that does not exist.
+    let Ok(id) = RouteId::parse(raw_id) else {
+        return plain(stream, head, Status::NotFound, close).await;
+    };
+    if !state.signer.verify(raw_id) {
+        return plain(stream, head, Status::NotFound, close).await;
     }
-}
 
-/// ETag for a mutable route given its `target_hash` and the raw query bytes.
-fn mutable_etag(target_hash: &str, raw_query: &[u8], state: &DeliveryState) -> HeaderValue {
-    let etag = state.signer.etag_bytes(target_hash, raw_query);
-    header_from_owned_bytes(etag)
-}
-
-fn immutable_etag(raw_id: &str) -> HeaderValue {
-    let mut etag = [0u8; ID_LEN + 2];
-    etag[0] = b'"';
-    etag[1..ID_LEN + 1].copy_from_slice(raw_id.as_bytes());
-    etag[ID_LEN + 1] = b'"';
-    header_from_owned_bytes(etag)
-}
-
-fn header_from_owned_bytes<const N: usize>(bytes: [u8; N]) -> HeaderValue {
-    HeaderValue::from_maybe_shared(Bytes::from_owner(bytes))
-        .unwrap_or_else(|_| HeaderValue::from_static(""))
-}
-
-fn immutable_etag_matches(inm: &HeaderValue, raw_id: &str) -> bool {
-    let bytes = trim_ows(inm.as_bytes());
-    bytes.len() == ID_LEN + 2
-        && bytes[0] == b'"'
-        && bytes[ID_LEN + 1] == b'"'
-        && &bytes[1..ID_LEN + 1] == raw_id.as_bytes()
-}
-
-fn trim_ows(mut bytes: &[u8]) -> &[u8] {
-    while matches!(bytes.first(), Some(b' ' | b'\t')) {
-        bytes = &bytes[1..];
-    }
-    while matches!(bytes.last(), Some(b' ' | b'\t')) {
-        bytes = &bytes[..bytes.len() - 1];
-    }
-    bytes
-}
-
-/// Returns `true` if the client's `If-None-Match` value matches our ETag.
-fn etag_matches(inm: &HeaderValue, etag: &HeaderValue) -> bool {
-    inm.as_bytes() == etag.as_bytes()
-}
-
-/// Resolve the response MIME type: prefer the filename extension, falling back
-/// to the stored `content_type`, and finally to inert `text/plain` if the
-/// stored value is not a legal header.
-///
-/// The type is passed through untouched — including `text/html`. Active content
-/// is defused by the blanket response headers, not by rewriting the type: every
-/// delivery carries `X-Content-Type-Options: nosniff` and a
-/// `default-src 'none'; sandbox` CSP, which strips script execution, subresource
-/// loads, form submission and same-origin access from any document. A reflected
-/// `text/html` snippet is therefore already served inert, so no special case is
-/// needed.
-fn resolve_content_type(filename: Option<&str>, stored: &HeaderValue) -> HeaderValue {
-    if let Some(name) = filename
-        && let Some(guess) = mime_guess::from_path(name).first()
-        && let Ok(value) = HeaderValue::from_str(guess.as_ref())
+    // A content id is its own validator, so this needs no lookup.
+    let own = Tag::Id(id.as_bytes());
+    if request
+        .if_none_match
+        .is_some_and(|value| own.matches(value))
     {
-        return value;
+        return not_modified(stream, head, own, CacheMode::Immutable, close).await;
     }
-    stored.clone()
+
+    let mut reply = Reply {
+        head,
+        values: Values::default(),
+        surplus: Vec::new(),
+        body: Body::None,
+        total: 0,
+    };
+    let ask = Ask {
+        request,
+        id: &id,
+        filename,
+        query,
+        close,
+    };
+    // The common case ends here: the worker's own reference, one `writev`.
+    let first = state.cache.near(&id, |snippet| {
+        reply.prepare(state, &ask, snippet);
+        match stream.try_write_vectored(&reply.slices(snippet)) {
+            Ok(sent) if sent == reply.total => Ok(None),
+            Ok(sent) => Ok(Some((snippet.clone(), sent))),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                Ok(Some((snippet.clone(), 0)))
+            }
+            Err(error) => Err(error),
+        }
+    });
+    let (snippet, sent) = match first {
+        Some(Ok(None)) => return Ok(()),
+        Some(Ok(Some(unfinished))) => unfinished,
+        Some(Err(error)) => return Err(error),
+        None => {
+            let snippet = match load(state, id).await {
+                Ok(snippet) => snippet,
+                Err(status) => return plain(stream, reply.head, status, close).await,
+            };
+            state.cache.keep(&id, &snippet);
+            reply.prepare(state, &ask, &snippet);
+            (snippet, 0)
+        }
+    };
+    let mut slices = reply.slices(&snippet);
+    let mut rest = &mut slices[..];
+    IoSlice::advance_slices(&mut rest, sent);
+    http::write_all(stream, rest).await
 }
 
-/// Choose a `Cache-Control` policy.
-///
-/// * **Immutable** ids → `public, max-age=31536000, immutable` (safe to cache
-///   forever at the edge; the content never changes).
-/// * **Mutable** routes → `no-cache`. A downstream cache may store the response
-///   but MUST revalidate with the origin (via the strong `ETag`) before reuse,
-///   because our in-process invalidation cannot reach the edge. The steady
-///   state is a cheap conditional GET answered with `304` from the cache, so
-///   there is zero edge-staleness window.
-fn cache_control_for(mode: CacheMode) -> HeaderValue {
-    match mode {
-        CacheMode::Immutable => HeaderValue::from_static("public, max-age=31536000, immutable"),
-        CacheMode::Mutable => HeaderValue::from_static("no-cache"),
+/// The parts of a request that shape its response.
+struct Ask<'r> {
+    request: &'r Request<'r>,
+    id: &'r RouteId,
+    filename: Option<&'r str>,
+    query: &'r str,
+    close: bool,
+}
+
+enum Body {
+    None,
+    Whole,
+    Rendered,
+}
+
+/// One response, held as what its slices point into. Preparing it and
+/// slicing it are apart so that the slices can be made again, without the
+/// work, when the first write did not take everything.
+struct Reply<'r> {
+    head: &'r mut Vec<u8>,
+    values: Values<'r>,
+    /// The pieces beyond [`MAX_PIECES`], joined.
+    surplus: Vec<u8>,
+    body: Body,
+    /// Bytes on the wire.
+    total: usize,
+}
+
+impl<'r> Reply<'r> {
+    /// Decide the status and format the head: `304` when the validator
+    /// matches, else `200`.
+    fn prepare(&mut self, state: &DeliveryState, ask: &Ask<'r>, snippet: &CachedSnippet) {
+        // The query changes the body only if there is a placeholder to
+        // fill. Otherwise the tag worked out at load is the tag.
+        let rendered = !ask.query.is_empty() && !snippet.template.is_static();
+        let keyed;
+        let etag = match snippet.cache_mode {
+            CacheMode::Immutable => Tag::Id(ask.id.as_bytes()),
+            CacheMode::Mutable if rendered => {
+                keyed = state
+                    .signer
+                    .etag_bytes(&snippet.target_hash, ask.query.as_bytes());
+                Tag::Hash(&keyed)
+            }
+            CacheMode::Mutable => Tag::Hash(&snippet.etag),
+        };
+        if ask
+            .request
+            .if_none_match
+            .is_some_and(|value| etag.matches(value))
+        {
+            let fields = Fields {
+                cache: Some(snippet.cache_mode),
+                etag: Some(etag),
+                close: ask.close,
+                ..Fields::default()
+            };
+            http::head(self.head, Status::NotModified, &fields);
+            (self.body, self.total) = (Body::None, self.head.len());
+            return;
+        }
+
+        let content: &str = &snippet.content;
+        let mut length = 0;
+        if rendered {
+            self.values = snippet.template.resolve(content, ask.query);
+            self.surplus.clear();
+            let (mut pieces, surplus) = (0, &mut self.surplus);
+            snippet.template.render(content, &self.values, |piece| {
+                length += piece.len();
+                pieces += 1;
+                if pieces > MAX_PIECES {
+                    surplus.extend_from_slice(piece);
+                }
+            });
+        } else {
+            length = content.len();
+        }
+
+        let mime = ask.filename.and_then(guess_mime);
+        let content_type = match &mime {
+            Some(mime) => mime.as_ref().as_bytes(),
+            None => snippet.content_type.as_bytes(),
+        };
+        http::head(
+            self.head,
+            Status::Ok,
+            &Fields {
+                content_type: Some(content_type),
+                cache: Some(snippet.cache_mode),
+                etag: Some(etag),
+                content_length: Some(length),
+                close: ask.close,
+            },
+        );
+        self.total = self.head.len();
+        self.body = if ask.request.head_only {
+            Body::None
+        } else {
+            self.total += length;
+            if rendered {
+                Body::Rendered
+            } else {
+                Body::Whole
+            }
+        };
+    }
+
+    /// The head, then the body as slices of the cached content and of the
+    /// decoded values. Nothing is copied here.
+    fn slices<'a>(
+        &'a self,
+        snippet: &'a CachedSnippet,
+    ) -> ArrayVec<IoSlice<'a>, { MAX_PIECES + 2 }> {
+        let mut slices = ArrayVec::new();
+        slices.push(IoSlice::new(self.head));
+        match self.body {
+            Body::None => {}
+            Body::Whole => slices.push(IoSlice::new(snippet.content.as_bytes())),
+            Body::Rendered => {
+                snippet
+                    .template
+                    .render(&snippet.content, &self.values, |piece| {
+                        if slices.len() <= MAX_PIECES {
+                            slices.push(IoSlice::new(piece));
+                        }
+                    });
+                if !self.surplus.is_empty() {
+                    slices.push(IoSlice::new(&self.surplus));
+                }
+            }
+        }
+        slices
     }
 }
 
+/// The cached entry for a verified id, loading it on a miss.
+async fn load(state: &DeliveryState, id: RouteId) -> Result<Arc<CachedSnippet>, Status> {
+    if let Some(hit) = state.cache.get(&id).await {
+        return Ok(hit);
+    }
+    enum Failure {
+        NotFound,
+        Database(sqlx::Error),
+    }
+    let (cache, repo, signer) = (
+        state.cache.clone(),
+        state.repo.clone(),
+        state.signer.clone(),
+    );
+    let loaded = state
+        .loader
+        .spawn(async move {
+            cache
+                .get_or_load(&id, || async {
+                    match repo.fetch_for_delivery(&id).await {
+                        Ok(Some(record)) => Ok(CachedSnippet::new(record, &signer)),
+                        Ok(None) => Err(Failure::NotFound),
+                        Err(error) => Err(Failure::Database(error)),
+                    }
+                })
+                .await
+        })
+        .await;
+    match loaded {
+        Ok(Ok(snippet)) => Ok(snippet),
+        Ok(Err(failure)) => match &*failure {
+            Failure::NotFound => Err(Status::NotFound),
+            Failure::Database(error) => {
+                tracing::error!(%error, "data plane delivery query failed");
+                Err(Status::Internal)
+            }
+        },
+        Err(error) => {
+            tracing::error!(%error, "data plane load task failed");
+            Err(Status::Internal)
+        }
+    }
+}
+
+async fn not_modified(
+    stream: &TcpStream,
+    head: &mut Vec<u8>,
+    etag: Tag<'_>,
+    mode: CacheMode,
+    close: bool,
+) -> io::Result<()> {
+    let fields = Fields {
+        cache: Some(mode),
+        etag: Some(etag),
+        close,
+        ..Fields::default()
+    };
+    http::head(head, Status::NotModified, &fields);
+    http::write_all(stream, &mut [IoSlice::new(head)]).await
+}
+
+/// A response with no body and no entity headers.
+async fn plain(
+    stream: &TcpStream,
+    head: &mut Vec<u8>,
+    status: Status,
+    close: bool,
+) -> io::Result<()> {
+    let fields = Fields {
+        content_length: Some(0),
+        close,
+        ..Fields::default()
+    };
+    http::head(head, status, &fields);
+    http::write_all(stream, &mut [IoSlice::new(head)]).await
+}
+
+/// `/{id}` or `/{id}/{filename}`.
+fn split_path(path: &str) -> Option<(&str, Option<&str>)> {
+    let rest = path.strip_prefix('/')?;
+    match rest.split_once('/') {
+        None => Some((rest, None)),
+        Some((id, name)) if !name.is_empty() && !name.contains('/') => Some((id, Some(name))),
+        Some(_) => None,
+    }
+}
+
+/// The type the file name's extension stands for. The name is cosmetic: it
+/// never affects which content is served.
+fn guess_mime(filename: &str) -> Option<mime_guess::Mime> {
+    let name = percent_encoding::percent_decode_str(filename).decode_utf8_lossy();
+    mime_guess::from_path(&*name).first()
+}
+
+/// Whether an `If-None-Match` value is exactly `"<id>"`.
+/// A content id never changes, so any cache may keep it for a year. A live
+/// route may be stored but must be revalidated: invalidation here cannot
+/// reach a cache in front of this server, and the strong ETag makes the
+/// check a cheap `304`.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn content_type_prefers_filename_extension() {
-        let stored = HeaderValue::from_static("text/plain; charset=utf-8");
-        let ct = resolve_content_type(Some("config.json"), &stored);
-        assert_eq!(ct.to_str().unwrap(), "application/json");
-    }
-
-    #[test]
-    fn content_type_falls_back_to_stored() {
-        let stored = HeaderValue::from_static("text/plain; charset=utf-8");
-        let ct = resolve_content_type(None, &stored);
-        assert_eq!(ct.to_str().unwrap(), "text/plain; charset=utf-8");
-
-        // Unknown extension also falls back to the stored type.
-        let stored = HeaderValue::from_static("text/markdown");
-        let ct = resolve_content_type(Some("file.unknownext"), &stored);
-        assert_eq!(ct.to_str().unwrap(), "text/markdown");
-    }
-
-    #[test]
-    fn html_is_served_as_is() {
-        // The blanket `nosniff` + `default-src 'none'; sandbox` headers render
-        // any document inert, so the MIME type is no longer rewritten — HTML
-        // passes through whether it comes from the filename or the stored type.
-        let stored = HeaderValue::from_static("text/plain; charset=utf-8");
-        let ct = resolve_content_type(Some("page.html"), &stored);
-        assert_eq!(ct.to_str().unwrap(), "text/html");
-
-        let stored = HeaderValue::from_static("text/html; charset=utf-8");
-        let ct = resolve_content_type(None, &stored);
-        assert_eq!(ct.to_str().unwrap(), "text/html; charset=utf-8");
-    }
-
-    #[test]
-    fn non_html_types_are_preserved() {
-        let stored = HeaderValue::from_static("text/plain");
-        let ct = resolve_content_type(Some("data.json"), &stored);
-        assert_eq!(ct.to_str().unwrap(), "application/json");
-        let stored = HeaderValue::from_static("image/svg+xml");
-        let ct = resolve_content_type(None, &stored);
-        assert_eq!(ct.to_str().unwrap(), "image/svg+xml");
-    }
-
-    #[test]
-    fn cache_control_reflects_mutability() {
-        assert_eq!(
-            cache_control_for(CacheMode::Immutable).to_str().unwrap(),
-            "public, max-age=31536000, immutable"
-        );
-        assert_eq!(
-            cache_control_for(CacheMode::Mutable).to_str().unwrap(),
-            "no-cache"
-        );
-    }
-
-    #[test]
-    fn etag_matches_exact_bytes() {
-        let a = HeaderValue::from_static("\"abc\"");
-        let b = HeaderValue::from_static("\"abc\"");
-        let c = HeaderValue::from_static("\"xyz\"");
-        assert!(etag_matches(&a, &b));
-        assert!(!etag_matches(&a, &c));
-    }
-}
+mod tests;
