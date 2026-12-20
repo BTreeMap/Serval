@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Serval = self-hosted snippet delivery. Rust/Axum server, React/Vite dashboard embedded via `rust-embed`, PostgreSQL 16+ only. One process, two listeners: Control Plane (API and dashboard, `8080`) and Data Plane (public `GET` delivery, `3000`). Goal: answer snippet request from memory, never with content older than last edit.
+Serval = self-hosted snippet delivery. Rust server, React/Vite dashboard embedded via `rust-embed`, PostgreSQL 16+ only. One process, two listeners: Control Plane (axum; API and dashboard, `8080`) and Data Plane (own HTTP/1.1 loop; public `GET`/`HEAD` delivery, `3000`). Goal: answer snippet request from memory, never with content older than last edit.
 
 ## Docs
 
@@ -59,8 +59,8 @@ Ranked; earlier wins on conflict.
 - Every Data Plane response, errors included (`http::head` writes them): `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer`. Query values land in body unescaped; these headers keep any content type inert. Do not rewrite content types instead.
 - File name extension picks response MIME (`mime_guess`), else stored `content_type`. Never affects id.
 - Never log `DATABASE_URL` or `ID_SIGNING_SECRET`. `log_startup_config` logs every other setting.
-- Control Plane CORS is permissive. Safe only while credentials travel in headers. Cookie authentication = redesign CORS first.
-- Workflows: top-level `permissions: {}`; job that runs dependency code (`npm ci`, cargo build) gets read-only token; job with write token runs no build code. `docker-publish.yml` never runs on pull requests. Rust cache saved only by pushes to `main` or release tags.
+- Control Plane sends no CORS headers. Dashboard is same origin; `npm run dev` proxies `/api`. Cross-origin browser caller = design its authentication first, then CORS.
+- Workflows: top-level `permissions: {}`; job that runs dependency code (`npm ci`, cargo build) gets read-only token; job with write token runs no build code. `docker-publish.yml` never runs on pull requests. Caches saved only by trusted runs: rust-cache by pushes to `main`, Docker layer cache by `docker-publish.yml` (`main`, release tags).
 
 ## 4. Authority lives in types
 
@@ -80,7 +80,7 @@ Ranked; earlier wins on conflict.
 - Hit is answered from worker's own slots (`DeliveryCache::near`), inside one synchronous call that ends in `try_write_vectored`. No reference count, no moka access log. Every 64th hit of a slot goes through moka so it still sees use. All threads' slots together hold at most 1/8 of byte budget.
 - Work that depends on entry alone is done at load, not per request: placeholder positions (`Template::compile`, one forward pass, worst case O(N)), ETag of unrendered content.
 - Request with Q query bytes, K distinct keys, P placeholders costs O(Q log K + P): no scan, no copy of literal text. Query pair without `%` or `+` is borrowed, not decoded. Body = slices of content and of values; pieces beyond `MAX_PIECES` are joined into one buffer. Slices beat one joined buffer: measured.
-- Short copies and compares of known length go through arrays (`RouteId::as_bytes`, `Tag`, fixed text in `http::head`), so compiler does them in place. musl `memcpy`/`memcmp` are slow for short runs; before this they were 18% of worker's user time.
+- Short copies and compares of known length go through arrays (`RouteId::as_bytes`, `Tag`, fixed text in `http::head`), so compiler does them in place. musl `memcpy`/`memcmp` are slow for short runs: call plus byte loop. Profile shows them = new short copy of unknown length crept in.
 - One worker thread per listener, each a single-threaded runtime (`spawn_workers`); connection stays on core that accepted it. Workers do no database I/O: miss loads on `DeliveryState::loader` runtime.
 - Read with `stream.read`, not `readable` plus `try_read`: second form costs extra `recv` per request.
 - Per connection, made once: one timer (re-armed when it fires early) and one `stop.changed()` future. Neither is rebuilt per request; a new `changed` takes a lock shared by all workers.
@@ -95,7 +95,7 @@ Ranked; earlier wins on conflict.
 - Behavior change needs test in `tests/acceptance.rs`: real PostgreSQL via testcontainers, both planes over HTTP. Image tag `POSTGRES_TAG` = oldest supported major.
 - Must stay green whatever else changes: `cross_thread_invalidation`, `tolerant_rendering`, `content_addressed_delivery`, `infinite_ledger` (100 edits = 101 rows), `forged_ids_are_rejected_by_the_data_plane`.
 - Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. CI runs it on `x86_64-unknown-linux-musl`, the build the image ships. Thresholds = `PERF_*` variables; canonical set in `performance-harness.yml`. Report: `target/performance-harness-report.json`.
-- Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`.
+- Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`. Built on glibc target: pprof on static musl unwinds almost no frames.
 - Frontend tests run under `node --test` through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts` cover pure core; `src/public-assets.test.ts` checks files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
 - New assertion: reintroduce defect, see test fail, then keep it.
 - `docker-publish.yml` runs `.github/smoke.sh` on each built image before push: read-only root, no capabilities, create through Control Plane, fetch from Data Plane. It follows green `Quality Gate` on `main` only.
@@ -106,10 +106,10 @@ Ranked; earlier wins on conflict.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Invalid states unrepresentable. Errors: `thiserror` types, `anyhow` at boundary, never swallowed. `ApiError::Internal` logs cause, returns opaque body.
 - Comments rare: only what code cannot say. No doc comments restating names.
-- Dependencies latest stable; no unused crate or feature. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
+- Dependencies latest stable; no unused crate or feature. `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
 - Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`: change together. Node version in `Dockerfile` and `.github/actions/frontend/action.yml`: same.
 - `pprof` = dev-dependency for Unix only; release binary never links it.
-- Image = `scratch` plus static musl `/serval` plus CA bundle, one layer, uid 65532; runs read-only with no capabilities. New runtime file only if binary cannot run without it. Never back to glibc: it puts far more C in process than musl. arm64 binary is non-PIE (Rust aarch64 musl has no static-pie); accepted.
+- Image = `scratch` plus static musl `/serval` plus CA bundle, one layer, uid 65532; runs read-only with no capabilities. New runtime file only if binary cannot run without it. No glibc: it puts far more C in process than musl. arm64 binary is non-PIE (Rust aarch64 musl has no static-pie); accepted.
 - `Dockerfile` = only Linux build recipe. Image and Linux release binaries both come out of it (`build-binaries.yml` exports image root).
 
 ## Dashboard

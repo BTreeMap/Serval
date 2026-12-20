@@ -1,31 +1,21 @@
 //! The Data Plane delivery cache.
 //!
-//! # Why this differs from a naive entry-count cache
+//! Payloads are large and vary in size, so the cache is bounded by bytes
+//! through a [`weigher`], never by entry count.
 //!
-//! Serval's payloads are large and highly variable (≈20 KiB average, often
-//! more). Bounding the cache by *entry count* — as is common for small, uniform
-//! values — would let a handful of large snippets blow the resident set far
-//! past its intended budget. We therefore bound by **total weight in bytes**
-//! via a [`weigher`], so memory stays predictable regardless of payload size.
+//! Invalidation is the only freshness mechanism. The Control Plane is the
+//! only writer, content blocks never change, and both planes share one cache
+//! in one process, so an entry is current until [`DeliveryCache::invalidate`]
+//! removes it. There is no TTL and no background refresh.
 //!
-//! # Invalidation is the only freshness mechanism
+//! A write advances its id's write epoch before it evicts. Each entry carries
+//! the epoch at which its load began and every read compares the two, so
+//! neither a load that raced the write nor a worker's own reference to the
+//! entry outlives the write.
 //!
-//! The Control Plane is the **sole writer** of `routes` and `content_blocks`,
-//! and `content_blocks` are immutable. Both planes share **one** cache handle in
-//! **one process**, so every write invalidates exactly the entry a read would
-//! observe. There is no second writer and no clock-driven divergence, so a
-//! cached entry is provably current between invalidations. This removes any need
-//! for TTLs, staleness windows, or background refresh: an entry leaves the cache
-//! only by explicit [`DeliveryCache::invalidate`] or byte-budget pressure.
-//!
-//! Two properties keep the hot path cheap under read spikes:
-//!
-//! * **Pointer-sized reads.** The value is an [`Arc<CachedSnippet>`] whose
-//!   stored content type is a prevalidated header value and whose
-//!   placeholders are already located. A cache hit clones a handle, and a
-//!   request neither scans nor copies the content.
-//! * **Stampede coalescing.** [`Cache::get_with`] collapses a thundering herd of
-//!   concurrent misses for the same id into a single database load.
+//! Concurrent misses for one id share one database load
+//! ([`Cache::try_get_with_by_ref`]). A hit from a worker's own slots
+//! ([`DeliveryCache::near`]) writes no memory another core reads.
 //!
 //! [`weigher`]: moka::future::CacheBuilder::weigher
 

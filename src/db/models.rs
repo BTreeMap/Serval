@@ -1,11 +1,11 @@
 //! Domain model: validated newtypes and row shapes for the CAS layer.
 //!
 //! Invalid states are pushed into the type system. A [`RouteId`] cannot be
-//! constructed unless it is exactly [`crypto::ID_LEN`] URL-safe Base64
+//! constructed unless it is exactly [`crate::crypto::ID_LEN`] URL-safe Base64
 //! characters, so the Data Plane's `id.len() != 64` rejection is enforced once
 //! at the boundary rather than re-checked everywhere downstream.
 //!
-//! Route ids are *minted and signed* by [`crypto::IdSigner`], not here: the
+//! Route ids are *minted and signed* by [`crate::crypto::IdSigner`], not here: the
 //! signer owns the 32-byte-prefix + 16-byte-MAC construction. This module only
 //! validates the character shape; the MAC is verified at the delivery boundary.
 
@@ -65,7 +65,7 @@ impl RouteId {
         ))
     }
 
-    /// Adopt a freshly-minted, already-signed id from [`crypto::IdSigner`].
+    /// Adopt a freshly-minted, already-signed id from [`crate::crypto::IdSigner`].
     ///
     /// The signer guarantees a valid 64-char URL-safe id, so this skips
     /// re-validation. Use [`RouteId::parse`] for any untrusted input instead.
@@ -111,7 +111,7 @@ impl std::fmt::Display for RouteId {
 /// This is the immutable `content_blocks.hash_id` — the CAS dedup key — and it
 /// shares the one id format: it is itself a valid, MAC-signed route id. The
 /// Data Plane uses that property to serve a specific stored version directly by
-/// its hash (an internal "version permalink"). Minted by [`crypto::IdSigner`].
+/// its hash (an internal "version permalink"). Minted by [`crate::crypto::IdSigner`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContentHash(String);
 
@@ -139,7 +139,7 @@ impl ContentHash {
         Ok(Self(raw.to_owned()))
     }
 
-    /// Adopt a freshly-minted content id from [`crypto::IdSigner::content_id`].
+    /// Adopt a freshly-minted content id from [`crate::crypto::IdSigner::content_id`].
     ///
     /// The signer guarantees a valid 64-char id, so this skips re-validation.
     #[must_use]
