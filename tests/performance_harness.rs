@@ -78,10 +78,11 @@ impl Harness {
             repo,
             cache,
             signer,
+            loader: tokio::runtime::Handle::current(),
         };
 
         let control_base = serve(api::router(control_state)).await;
-        let data_base = serve(delivery::router(data_state)).await;
+        let data_base = serve_data_plane(data_state).await;
 
         // Bound every request so that in-flight connections at extreme
         // concurrency drain quickly after a stage ends. Without this, workers
@@ -139,6 +140,16 @@ impl Harness {
             .await?;
         Ok(resp.status())
     }
+}
+
+/// Serve the Data Plane on an ephemeral loopback port in a task.
+async fn serve_data_plane(state: DeliveryState) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(delivery::serve(listener, state, std::future::pending()));
+    format!("http://{addr}")
 }
 
 async fn serve(router: axum::Router) -> String {

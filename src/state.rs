@@ -34,4 +34,7 @@ pub struct DeliveryState {
     pub cache: DeliveryCache,
     /// Verifies the route-id MAC before any cache or database lookup.
     pub signer: IdSigner,
+    /// Runtime that owns the database connections. Cache misses load there,
+    /// so Data Plane workers never do database I/O on their own threads.
+    pub loader: tokio::runtime::Handle,
 }

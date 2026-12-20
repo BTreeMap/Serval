@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tokio::signal;
+use tokio::sync::watch;
 
 use serval::auth::{AuthConfig, AuthService};
 use serval::cache::DeliveryCache;
@@ -107,11 +108,10 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
         repo: delivery_repo,
         cache,
         signer,
+        loader: tokio::runtime::Handle::current(),
     };
 
     let control_app = api::router(control_state);
-    let delivery_app = delivery::router(delivery_state);
-
     let control_listener = TcpListener::bind(config.control_plane_addr)
         .await
         .with_context(|| {
@@ -120,57 +120,43 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
                 config.control_plane_addr
             )
         })?;
+    let delivery_listeners = bind_delivery_listeners(config.data_plane_addr)?;
 
-    // Bind the delivery plane listeners. On Unix, SO_REUSEPORT gives N
-    // parallel accept queues (one per CPU). On other platforms a single
-    // listener is used instead — see bind_delivery_listeners.
-    let delivery_addr: SocketAddr = config.data_plane_addr;
-    let delivery_listeners = bind_delivery_listeners(delivery_addr)?;
+    let (stop, stopped) = watch::channel(false);
+    let workers = delivery::spawn_workers(delivery_listeners, &delivery_state, &stopped)
+        .context("failed to start data plane workers")?;
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = stop.send(true);
+    });
 
     tracing::info!("serval is listening");
 
-    let control = axum::serve(control_listener, control_app)
-        .with_graceful_shutdown(shutdown_signal("control plane"));
-
-    // Spawn one delivery server task per SO_REUSEPORT socket.
-    let delivery_handles: Vec<_> = delivery_listeners
-        .into_iter()
-        .map(|listener| {
-            let app = delivery_app.clone();
-            tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(shutdown_signal("data plane"))
-                    .await
-                    .expect("delivery plane server error");
-            })
+    let mut control_stopped = stopped.clone();
+    axum::serve(control_listener, control_app)
+        .with_graceful_shutdown(async move {
+            let _ = control_stopped.wait_for(|&stop| stop).await;
         })
-        .collect();
-
-    tokio::try_join!(
-        async { control.await.context("control plane server error") },
-        async {
-            for h in delivery_handles {
-                h.await.context("delivery task panicked")?;
-            }
-            Ok(())
-        },
-    )?;
+        .await
+        .context("control plane server error")?;
+    tokio::task::spawn_blocking(move || {
+        for worker in workers {
+            let _ = worker.join();
+        }
+    })
+    .await
+    .context("data plane worker panicked")?;
 
     tracing::info!("serval shut down cleanly");
     Ok(())
 }
 
-/// Bind the delivery plane TCP listeners.
+/// Bind the Data Plane listeners, one per worker thread.
 ///
-/// On Unix platforms where `SO_REUSEPORT` is available (Linux, macOS,
-/// FreeBSD, …) binds one socket per available CPU. The kernel distributes
-/// incoming SYNs across all sockets so each Tokio worker thread has its own
-/// accept queue, eliminating the single accept-loop bottleneck.
-///
-/// On platforms that do not support `SO_REUSEPORT` (Windows, Solaris,
-/// illumos, Cygwin) falls back gracefully to a single standard listener so
-/// the server still starts correctly — without the throughput optimisation.
-fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<TcpListener>> {
+/// Where `SO_REUSEPORT` exists, bind one socket per CPU: the kernel spreads
+/// new connections over them, and each worker serves the connections it
+/// accepted. Elsewhere, bind one listener for one worker.
+fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener>> {
     #[cfg(all(
         unix,
         not(target_os = "solaris"),
@@ -201,7 +187,9 @@ fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<TcpListener>> {
                 .context("SO_REUSEADDR on delivery socket")?;
             sock.bind(addr)
                 .with_context(|| format!("bind delivery socket to {addr}"))?;
-            listeners.push(sock.listen(65535).context("listen on delivery socket")?);
+            let listener = sock.listen(65535).context("listen on delivery socket")?;
+            // Detach from this runtime: the worker registers it with its own.
+            listeners.push(listener.into_std().context("detach delivery socket")?);
         }
         Ok(listeners)
     }
@@ -223,10 +211,7 @@ fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<TcpListener>> {
         std_listener
             .set_nonblocking(true)
             .context("failed to set delivery socket to nonblocking")?;
-        Ok(vec![
-            TcpListener::from_std(std_listener)
-                .context("failed to create tokio delivery listener")?,
-        ])
+        Ok(vec![std_listener])
     }
 }
 
@@ -328,7 +313,7 @@ fn init_tracing() {
 }
 
 /// Resolve once either Ctrl-C or (on Unix) SIGTERM is received.
-async fn shutdown_signal(plane: &str) {
+async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()
             .await
@@ -351,5 +336,5 @@ async fn shutdown_signal(plane: &str) {
         _ = terminate => {},
     }
 
-    tracing::info!(plane, "shutdown signal received; draining connections");
+    tracing::info!("shutdown signal received; draining connections");
 }

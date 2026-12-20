@@ -87,10 +87,11 @@ impl Harness {
             repo,
             cache,
             signer: signer.clone(),
+            loader: tokio::runtime::Handle::current(),
         };
 
         let control_base = serve(api::router(control_state)).await;
-        let data_base = serve(delivery::router(data_state)).await;
+        let data_base = serve_data_plane(data_state).await;
 
         Self {
             control_base,
@@ -357,6 +358,16 @@ impl Harness {
             .expect("create request")
             .status()
     }
+}
+
+/// Serve the Data Plane on an ephemeral loopback port in a task.
+async fn serve_data_plane(state: DeliveryState) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(delivery::serve(listener, state, std::future::pending()));
+    format!("http://{addr}")
 }
 
 /// Bind an ephemeral loopback port and serve `router` on it in a task.

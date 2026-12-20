@@ -21,8 +21,9 @@
 //! Two properties keep the hot path cheap under read spikes:
 //!
 //! * **Pointer-sized reads.** The value is an [`Arc<CachedSnippet>`] whose
-//!   stored content type is a prevalidated header value. A cache hit clones
-//!   handles, never the 20 KiB blob.
+//!   stored content type is a prevalidated header value and whose
+//!   placeholders are already located. A cache hit clones a handle, and a
+//!   request neither scans nor copies the content.
 //! * **Stampede coalescing.** [`Cache::get_with`] collapses a thundering herd of
 //!   concurrent misses for the same id into a single database load.
 //!
@@ -30,26 +31,31 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::HeaderValue;
 use moka::future::Cache;
 
 use crate::db::models::{CacheMode, DeliveryRecord, RouteId};
+use crate::renderer::Template;
 
 /// An immutable, shareable snapshot of everything needed to serve a route.
 ///
 /// The cache stores this behind an `Arc`; cloning the cache entry never copies
-/// the content bytes. Rendering happens per request against the borrowed
-/// `content`.
+/// the content bytes. Build one with `From<DeliveryRecord>`, which compiles
+/// `template` from `content`.
 #[derive(Debug)]
 pub struct CachedSnippet {
     pub content: Box<str>,
+    pub template: Template,
     pub content_type: HeaderValue,
     pub cache_mode: CacheMode,
     /// The content block hash for this version. Used to compute the strong ETag.
     /// Authoritative while cached: a Control Plane write invalidates the entry,
     /// so a present entry always carries the current hash.
     pub target_hash: Box<str>,
+    /// Write epoch of this id when the load that produced this entry began.
+    stamp: u64,
 }
 
 impl CachedSnippet {
@@ -59,18 +65,23 @@ impl CachedSnippet {
     /// exactly 64 chars), so only the variable-length fields are measured.
     fn weight(&self) -> u32 {
         const OVERHEAD: usize = 224;
-        (self.content.len() + self.content_type.as_bytes().len() + OVERHEAD).min(u32::MAX as usize)
-            as u32
+        let bytes = self.content.len()
+            + self.template.heap_bytes()
+            + self.content_type.as_bytes().len()
+            + OVERHEAD;
+        bytes.min(u32::MAX as usize) as u32
     }
 }
 
 impl From<DeliveryRecord> for CachedSnippet {
     fn from(record: DeliveryRecord) -> Self {
         Self {
+            template: Template::compile(&record.content),
             content: record.content.into_boxed_str(),
             content_type: content_type_header(&record.content_type),
             cache_mode: record.cache_mode,
             target_hash: record.target_hash.into_boxed_str(),
+            stamp: 0,
         }
     }
 }
@@ -89,10 +100,21 @@ fn content_type_header(content_type: &str) -> HeaderValue {
 ///    entry when the total weight exceeds `byte_budget`.
 ///
 /// There is no time-based expiry: a present entry is always current.
+///
+/// A load that began before a write must not be served after it. Every
+/// invalidation advances a write epoch, and an entry records the epoch at
+/// which its load began. A reader accepts an entry only if that stamp is not
+/// older than the writes the reader must observe, so a load that raced a
+/// write is used at most by requests that raced the write too.
 #[derive(Clone)]
 pub struct DeliveryCache {
     inner: Cache<RouteId, Arc<CachedSnippet>>,
+    /// Write epochs, shared by ids that fall in the same slot. A write to one
+    /// id makes the other ids of its slot reload once.
+    epochs: Arc<[AtomicU64; EPOCH_SLOTS]>,
 }
+
+const EPOCH_SLOTS: usize = 1024;
 
 impl DeliveryCache {
     /// Build a cache bounded to `byte_budget` total weight. Entries are never
@@ -103,7 +125,16 @@ impl DeliveryCache {
             .max_capacity(byte_budget)
             .weigher(|_key: &RouteId, value: &Arc<CachedSnippet>| value.weight())
             .build();
-        Self { inner }
+        Self {
+            inner,
+            epochs: Arc::new([const { AtomicU64::new(0) }; EPOCH_SLOTS]),
+        }
+    }
+
+    fn epoch(&self, id: &RouteId) -> &AtomicU64 {
+        let bytes = id.as_str().as_bytes();
+        let slot = usize::from(bytes[0]) ^ usize::from(bytes[1]) << 3 ^ usize::from(bytes[2]) << 6;
+        &self.epochs[slot % EPOCH_SLOTS]
     }
 
     /// Read through the cache, loading on a miss. Concurrent misses for the
@@ -119,18 +150,38 @@ impl DeliveryCache {
         load: F,
     ) -> Result<Arc<CachedSnippet>, Arc<E>>
     where
-        F: FnOnce() -> Fut,
+        F: Fn() -> Fut,
         Fut: Future<Output = Result<CachedSnippet, E>>,
         E: Send + Sync + 'static,
     {
-        self.inner
-            .try_get_with_by_ref(id, async { load().await.map(Arc::new) })
-            .await
+        let epoch = self.epoch(id);
+        let needed = epoch.load(Ordering::Acquire);
+        loop {
+            let stamp = epoch.load(Ordering::Acquire);
+            let init = async {
+                let mut snippet = load().await?;
+                snippet.stamp = stamp;
+                Ok(Arc::new(snippet))
+            };
+            let entry = self.inner.try_get_with_by_ref(id, init).await?;
+            if entry.stamp >= needed {
+                return Ok(entry);
+            }
+            // Its load began before a write this call must observe.
+            self.inner.invalidate(id).await;
+        }
+    }
+
+    /// A current cached entry, without loading. Never touches the database.
+    pub async fn get(&self, id: &RouteId) -> Option<Arc<CachedSnippet>> {
+        let entry = self.inner.get(id).await?;
+        (entry.stamp == self.epoch(id).load(Ordering::Acquire)).then_some(entry)
     }
 
     /// Evict a route from the cache. Called by the Control Plane on every write
     /// so the next Data Plane read observes the new content immediately.
     pub async fn invalidate(&self, id: &RouteId) {
+        self.epoch(id).fetch_add(1, Ordering::AcqRel);
         self.inner.invalidate(id).await;
     }
 
@@ -157,12 +208,12 @@ mod tests {
     use crate::crypto::IdSigner;
 
     fn snippet(content: &str, mode: CacheMode) -> CachedSnippet {
-        CachedSnippet {
-            content: Box::from(content),
-            content_type: HeaderValue::from_static("text/plain; charset=utf-8"),
+        CachedSnippet::from(DeliveryRecord {
+            content: content.to_owned(),
+            content_type: "text/plain; charset=utf-8".to_owned(),
             cache_mode: mode,
-            target_hash: "a".repeat(64).into_boxed_str(),
-        }
+            target_hash: "a".repeat(64),
+        })
     }
 
     /// Mint a fresh, valid signed route id for cache-keying in tests.
@@ -177,10 +228,11 @@ mod tests {
         NotFound,
     }
 
-    async fn ok_loader(
-        s: CachedSnippet,
-    ) -> impl FnOnce() -> std::future::Ready<Result<CachedSnippet, Infallible>> {
-        move || std::future::ready(Ok(s))
+    fn ok_loader(
+        content: &'static str,
+        mode: CacheMode,
+    ) -> impl Fn() -> std::future::Ready<Result<CachedSnippet, Infallible>> {
+        move || std::future::ready(Ok(snippet(content, mode)))
     }
 
     #[tokio::test]
@@ -189,10 +241,7 @@ mod tests {
         let id = test_id();
 
         let first = cache
-            .get_or_load(
-                &id,
-                ok_loader(snippet("payload", CacheMode::Immutable)).await,
-            )
+            .get_or_load(&id, ok_loader("payload", CacheMode::Immutable))
             .await
             .unwrap();
         assert_eq!(&*first.content, "payload");
@@ -216,16 +265,43 @@ mod tests {
         let id = test_id();
 
         cache
-            .get_or_load(&id, ok_loader(snippet("v1", CacheMode::Mutable)).await)
+            .get_or_load(&id, ok_loader("v1", CacheMode::Mutable))
             .await
             .unwrap();
         cache.invalidate(&id).await;
 
         let reloaded = cache
-            .get_or_load(&id, ok_loader(snippet("v2", CacheMode::Mutable)).await)
+            .get_or_load(&id, ok_loader("v2", CacheMode::Mutable))
             .await
             .unwrap();
         assert_eq!(&*reloaded.content, "v2", "post-invalidation read is fresh");
+    }
+
+    #[tokio::test]
+    async fn load_that_raced_a_write_is_not_kept() {
+        let cache = DeliveryCache::new(1 << 20);
+        let id = test_id();
+
+        // The write lands while the load is in flight, after it read "old".
+        let raced = cache
+            .get_or_load(&id, || async {
+                cache.invalidate(&id).await;
+                Ok::<_, Infallible>(snippet("old", CacheMode::Mutable))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            &*raced.content, "old",
+            "a request that raced the write may see either"
+        );
+
+        assert!(cache.get(&id).await.is_none(), "but no later request may");
+        let after = cache
+            .get_or_load(&id, ok_loader("new", CacheMode::Mutable))
+            .await
+            .unwrap();
+        assert_eq!(&*after.content, "new");
+        assert_eq!(&*cache.get(&id).await.unwrap().content, "new");
     }
 
     #[tokio::test]
@@ -245,10 +321,7 @@ mod tests {
 
         // A subsequent successful load now populates the entry.
         let ok = cache
-            .get_or_load(
-                &id,
-                ok_loader(snippet("now here", CacheMode::Mutable)).await,
-            )
+            .get_or_load(&id, ok_loader("now here", CacheMode::Mutable))
             .await
             .unwrap();
         assert_eq!(&*ok.content, "now here");
@@ -258,12 +331,12 @@ mod tests {
     async fn byte_budget_evicts_large_entries() {
         // Budget fits roughly two ~1 KiB entries; inserting more must evict.
         let cache = DeliveryCache::new(2_500);
-        let big = "x".repeat(1_000);
+        let big: &'static str = "x".repeat(1_000).leak();
 
         for _ in 0..10 {
             let id = test_id();
             cache
-                .get_or_load(&id, ok_loader(snippet(&big, CacheMode::Immutable)).await)
+                .get_or_load(&id, ok_loader(big, CacheMode::Immutable))
                 .await
                 .unwrap();
         }
