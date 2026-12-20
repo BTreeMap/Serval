@@ -142,6 +142,7 @@ We assume that anyone who holds a snippet URL may read the snippet. Port 3000 ha
 - There is no delete. A snippet and its versions stay in the database, and their URLs keep working.
 - Run one instance. A second instance would go on serving its cached copy after an edit made through the first.
 - Snippets are UTF-8 text.
+- Port 3000 speaks HTTP/1.1 and answers `GET` and `HEAD`. It refuses request bodies, and it does not speak HTTP/2.
 
 ## Backups and upgrades
 

@@ -40,9 +40,10 @@ Ranked; earlier wins on conflict.
 
 ## 2. Data Plane serves only verified ids, never stale content
 
-- Order in `delivery::deliver`, never reorder: `RouteId::parse` (length, charset), `signer.verify` (constant time), `If-None-Match` shortcut for content ids, cache `get_or_load`, ETag compare, render. Failed parse or verify = `404`, same as unknown id. No cache or database work before verify.
+- Order in `delivery::respond`, never reorder: `RouteId::parse` (length, charset), `signer.verify` (constant time), `If-None-Match` shortcut for content ids, cache `get`, on miss `get_or_load` on loader runtime, ETag compare, render. Failed parse or verify = `404`, same as unknown id. No cache or database work before verify.
 - Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh.
 - Both planes share one `DeliveryCache` handle in one process (`main.rs`). Split planes or run replicas = stale reads. Cross-process invalidation is out of scope.
+- Load that began before a write must not outlive it. `invalidate` advances id's write epoch, then evicts. Entry carries epoch at which its load began; `get` and `get_or_load` reject entry older than writes caller must observe. Entries enter moka only through `get_or_load`.
 - Cache holds hits only. Unknown id = `Err` from loader, so nothing negative is cached. Concurrent misses for one id share one load.
 - Miss = one statement (`Repository::fetch_for_delivery`): `UNION ALL` of primary-key probe on `routes` and on `content_blocks`. At most one row.
 - Live route: `Cache-Control: no-cache`, ETag = keyed BLAKE3 over `target_hash ‖ raw query`. Content id: `public, max-age=31536000, immutable`, ETag = `"<id>"`. Every `200` carries strong ETag.
@@ -50,9 +51,11 @@ Ranked; earlier wins on conflict.
 
 ## 3. Public plane holds least privilege
 
-- Data Plane: `GET /{id}` and `GET /{id}/{filename}` only. No authentication, no telemetry, no analytics state.
+- Data Plane: `GET` and `HEAD` on `/{id}` and `/{id}/{filename}` only. No authentication, no telemetry, no analytics state.
+- Data Plane speaks HTTP/1.1 through its own loop (`delivery/http.rs`); `httparse` parses, nothing else does. No request bodies: `Transfer-Encoding`, or `Content-Length` other than `0`, = `400` and close, so no proxy in front can disagree about where request ends. Other method = `405` and close. Head over 16 KiB or over 64 headers = `431` and close. No HTTP/2.
+- Slow clients cannot hold a worker: 30 s to send one head, 120 s idle between requests, 30 s for a blocked write.
 - Data Plane pool pinned to `default_transaction_read_only = on` (`db::connect_read_only`). Schema never applied through it.
-- Every Data Plane response: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer`. Query values land in body unescaped; these headers keep any content type inert. Do not rewrite content types instead.
+- Every Data Plane response, errors included (`http::head` writes them): `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer`. Query values land in body unescaped; these headers keep any content type inert. Do not rewrite content types instead.
 - File name extension picks response MIME (`mime_guess`), else stored `content_type`. Never affects id.
 - Never log `DATABASE_URL` or `ID_SIGNING_SECRET`. `log_startup_config` logs every other setting.
 - Control Plane CORS is permissive. Safe only while credentials travel in headers. Cookie authentication = redesign CORS first.
@@ -71,15 +74,19 @@ Ranked; earlier wins on conflict.
 
 ## 5. Hot path stays at its bound
 
-- Hit copies no content: body = `Bytes::from_owner` over `Arc<CachedSnippet>`. `RouteId` = `ArrayString<64>`, `Copy`, no heap.
-- Renderer (`renderer.rs`): `memchr::memmem` finds `{{`, one forward pass, worst case O(N) lexing. Parse query only after first valid placeholder; allocate output only after first replaced key. Template with nothing to replace returns borrowed.
+- Cached snippet without placeholder to fill: one `recv`, one `writev`, no heap allocation. Body goes out as slice of cached content, never copied.
+- `Template::compile` locates placeholders once, at cache load (one forward pass, worst case O(N)). Request with Q query bytes, K distinct keys, P placeholders costs O(Q log K + P): no scan, no copy of literal text. Body = slices of content and of decoded values; pieces beyond `MAX_PIECES` are joined into one buffer.
+- One worker thread per listener, each a single-threaded runtime (`spawn_workers`); connection stays on core that accepted it. Workers do no database I/O: miss loads on `DeliveryState::loader` runtime.
+- Read with `stream.read`, not `readable` plus `try_read`: second form costs extra `recv` per request. Write with `try_write_vectored` first; wait only when socket buffer is full.
+- One timer per connection, re-armed when it fires early. No timer work per request.
 - Miss = 1 round trip.
-- Global allocator = mimalloc, set in `lib.rs` for every target so tests and benches measure what ships. musl's own allocator takes one lock for all threads and cuts harness throughput by more than half. Default build, not `secure`.
+- Global allocator = mimalloc, set in `lib.rs` for every target so tests and benches measure what ships. musl's own allocator takes one lock for all threads and cuts throughput by more than half. Default build, not `secure`.
 - Data Plane binds one `SO_REUSEPORT` socket per CPU on Unix, one listener elsewhere.
-- Hot path change: run `cargo bench` and performance harness before and after. Flamegraphs diagnose; harness report decides.
+- Measure with `cargo bench`: worker CPU per request by scenario, split user and kernel. Compare user column between changes; requests per second depend on client and neighbors. Kernel column = TCP stack, and on loopback includes delivering response to client. Reference, musl on 2.3 GHz Xeon, user µs per request: forged id 1.1, `304` 1.5, 20 KiB static 1.9, 20 KiB with 8 placeholders 3.5.
 
 ## 6. Claims that matter are tested
 
+- Wire behavior of Data Plane (framing, refusals, keep-alive, shutdown): `src/delivery/tests.rs`, real sockets, filled cache, no database.
 - Behavior change needs test in `tests/acceptance.rs`: real PostgreSQL via testcontainers, both planes over HTTP. Image tag `POSTGRES_TAG` = oldest supported major.
 - Must stay green whatever else changes: `cross_thread_invalidation`, `tolerant_rendering`, `content_addressed_delivery`, `infinite_ledger` (100 edits = 101 rows), `forged_ids_are_rejected_by_the_data_plane`.
 - Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. CI runs it on `x86_64-unknown-linux-musl`, the build the image ships. Thresholds = `PERF_*` variables; canonical set in `performance-harness.yml`. Report: `target/performance-harness-report.json`.
@@ -119,7 +126,7 @@ cargo clippy --all-features --all-targets -- -D warnings
 cargo test                                                                 # unit
 cargo test --features integration -- --test-threads=1                      # unit and acceptance, needs Docker
 docker build -t serval:dev . && .github/smoke.sh serval:dev                # image as shipped
-cargo bench                                                                # hot path, divan
+cargo bench                                                                # Data Plane CPU per request, Linux
 cargo test --release --features integration --test performance_harness -- --ignored --nocapture
 RUSTFLAGS="-C force-frame-pointers=yes" cargo test --profile profiling --features integration,profiling \
   --test performance_harness representative_hot_path_flamegraphs -- --ignored --nocapture
@@ -137,11 +144,11 @@ cd frontend && npm ci && npm run verify                                    # lin
 | `src/crypto.rs` | `IdSigner`: ids, MAC, ETag, cursor MAC |
 | `src/db/` | Pools, schema, models, `Repository` queries |
 | `src/cache.rs` | `DeliveryCache` |
-| `src/delivery/` | Data Plane |
-| `src/renderer.rs` | Placeholder substitution |
+| `src/delivery/` | Data Plane: accept loop, workers, request handling; `http.rs` = wire format |
+| `src/renderer.rs` | `Template`: placeholder compile, resolve, render |
 | `src/api/` | Control Plane: routes, handlers, `Caller`, cursors, embedded assets |
 | `src/auth/` | Auth modes, token validation, key set cache |
-| `tests/`, `benches/` | Acceptance suite, performance harness, hot path benchmarks |
+| `tests/`, `benches/` | Acceptance suite, performance harness, CPU-per-request benchmark |
 | `frontend/src/lib/` | Pure core |
 | `frontend/src/` | API client, sign-in, screens, `ui/` components |
 | `.github/skills` | Submodule of [BTreeMap/SKILLs](https://github.com/BTreeMap/SKILLs), read-only here; `.claude/skills` links to it; `sync-skills.yml` advances it |
