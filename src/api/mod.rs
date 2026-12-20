@@ -8,7 +8,6 @@ mod static_files;
 
 use axum::Router;
 use axum::routing::{get, post};
-use tower_http::cors::CorsLayer;
 
 pub use error::ApiError;
 
@@ -17,11 +16,6 @@ use crate::state::ControlState;
 /// Build the Control Plane router: the JSON management API under `/api`, with
 /// the embedded SPA served for everything else.
 pub fn router(state: ControlState) -> Router {
-    // The dashboard authenticates with Bearer tokens (not cookies), so a
-    // permissive CORS policy is safe and lets a separate Vite dev server call
-    // the API during development.
-    let cors = CorsLayer::permissive();
-
     Router::new()
         .route("/api/auth-info", get(handlers::auth_info))
         .route("/api/me", get(handlers::me))
@@ -46,6 +40,5 @@ pub fn router(state: ControlState) -> Router {
             post(handlers::restore_snippet),
         )
         .fallback(static_files::serve)
-        .layer(cors)
         .with_state(state)
 }
