@@ -80,7 +80,7 @@ Ranked; earlier wins on conflict.
 - Read with `stream.read`, not `readable` plus `try_read`: second form costs extra `recv` per request. Write with `try_write_vectored` first; wait only when socket buffer is full.
 - One timer per connection, re-armed when it fires early. No timer work per request.
 - Miss = 1 round trip.
-- Global allocator = mimalloc, set in `lib.rs` for every target so tests and benches measure what ships. musl's own allocator takes one lock for all threads and cuts throughput by more than half. Default build, not `secure`.
+- Global allocator = mimalloc, set in `lib.rs` for every target so tests and benches measure what ships. musl's own allocator takes one lock for all threads and cuts throughput by more than half. Bindings = Microsoft's own (`contrib/rust` in mimalloc repo), git dependency on release tag, no features: default build, not `secure`. Update = move tag.
 - Data Plane binds one `SO_REUSEPORT` socket per CPU on Unix, one listener elsewhere.
 - Measure with `cargo bench`: worker CPU per request by scenario, split user and kernel. Compare user column between changes; requests per second depend on client and neighbors. Kernel column = TCP stack, and on loopback includes delivering response to client. Reference, musl on 2.3 GHz Xeon, user µs per request: forged id 1.1, `304` 1.5, 20 KiB static 1.9, 20 KiB with 8 placeholders 3.5.
 
