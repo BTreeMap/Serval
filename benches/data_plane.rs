@@ -381,7 +381,7 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
                 };
                 cache
                     .get_or_load(&RouteId::parse(id).unwrap(), || async {
-                        Ok::<_, Infallible>(CachedSnippet::from(record.clone()))
+                        Ok::<_, Infallible>(CachedSnippet::new(record.clone(), &signer))
                     })
                     .await
                     .unwrap();

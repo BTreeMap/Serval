@@ -6,12 +6,15 @@
 //! announces a body is refused and its connection closed, so this server and a
 //! proxy in front of it can never disagree about where a request ends.
 
-use std::cell::RefCell;
-use std::io::{self, IoSlice, Write};
+use std::cell::Cell;
+use std::io::{self, IoSlice};
 use std::mem::MaybeUninit;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::net::TcpStream;
+
+use crate::crypto::{ETAG_HEADER_LEN, ID_LEN};
+use crate::db::models::CacheMode;
 
 /// Largest request head accepted.
 pub(super) const MAX_HEAD: usize = 16 * 1024;
@@ -52,15 +55,47 @@ pub(super) enum Status {
 }
 
 impl Status {
-    fn line(self) -> &'static [u8] {
+    /// Append the status line. Each arm has a fixed length.
+    fn write(self, out: &mut Vec<u8>) {
         match self {
-            Status::Ok => b"HTTP/1.1 200 OK\r\n",
-            Status::NotModified => b"HTTP/1.1 304 Not Modified\r\n",
-            Status::BadRequest => b"HTTP/1.1 400 Bad Request\r\n",
-            Status::NotFound => b"HTTP/1.1 404 Not Found\r\n",
-            Status::MethodNotAllowed => b"HTTP/1.1 405 Method Not Allowed\r\nallow: GET, HEAD\r\n",
-            Status::HeadersTooLarge => b"HTTP/1.1 431 Request Header Fields Too Large\r\n",
-            Status::Internal => b"HTTP/1.1 500 Internal Server Error\r\n",
+            Status::Ok => out.extend_from_slice(b"HTTP/1.1 200 OK\r\n"),
+            Status::NotModified => out.extend_from_slice(b"HTTP/1.1 304 Not Modified\r\n"),
+            Status::BadRequest => out.extend_from_slice(b"HTTP/1.1 400 Bad Request\r\n"),
+            Status::NotFound => out.extend_from_slice(b"HTTP/1.1 404 Not Found\r\n"),
+            Status::MethodNotAllowed => {
+                out.extend_from_slice(b"HTTP/1.1 405 Method Not Allowed\r\nallow: GET, HEAD\r\n");
+            }
+            Status::HeadersTooLarge => {
+                out.extend_from_slice(b"HTTP/1.1 431 Request Header Fields Too Large\r\n");
+            }
+            Status::Internal => out.extend_from_slice(b"HTTP/1.1 500 Internal Server Error\r\n"),
+        }
+    }
+}
+
+/// An entity tag, held at its fixed length.
+#[derive(Clone, Copy)]
+pub(super) enum Tag<'a> {
+    /// A content id; the tag is the id in quotes.
+    Id(&'a [u8; ID_LEN]),
+    /// A quoted keyed hash of the content version and the query.
+    Hash(&'a [u8; ETAG_HEADER_LEN]),
+}
+
+impl Tag<'_> {
+    /// Whether an `If-None-Match` value names this tag.
+    pub(super) fn matches(self, value: &[u8]) -> bool {
+        let value = value.trim_ascii();
+        match self {
+            Tag::Id(id) => {
+                value.len() == ID_LEN + 2
+                    && value[0] == b'"'
+                    && value[ID_LEN + 1] == b'"'
+                    && <&[u8; ID_LEN]>::try_from(&value[1..=ID_LEN]).is_ok_and(|inner| inner == id)
+            }
+            Tag::Hash(hash) => {
+                <&[u8; ETAG_HEADER_LEN]>::try_from(value).is_ok_and(|given| given == hash)
+            }
         }
     }
 }
@@ -120,29 +155,63 @@ pub(super) fn parse(buf: &[u8]) -> Parsed<'_> {
 #[derive(Default)]
 pub(super) struct Fields<'a> {
     pub content_type: Option<&'a [u8]>,
-    pub cache_control: Option<&'static str>,
-    pub etag: Option<&'a [u8]>,
+    pub cache: Option<CacheMode>,
+    pub etag: Option<Tag<'a>>,
     /// `None` omits the field, as a `304` does.
     pub content_length: Option<usize>,
     pub close: bool,
 }
 
 /// Format a response head into `out`, replacing its contents.
+///
+/// Text of a fixed length is appended as such, so the compiler copies it in
+/// place. Only the content type costs a call to `memcpy`, which in musl is
+/// slow for short runs.
 pub(super) fn head(out: &mut Vec<u8>, status: Status, fields: &Fields<'_>) {
     out.clear();
-    out.extend_from_slice(status.line());
-    push_date(out);
+    status.write(out);
+    out.extend_from_slice(&date_line());
     if let Some(value) = fields.content_type {
-        field(out, b"content-type: ", value);
+        out.extend_from_slice(b"content-type: ");
+        out.extend_from_slice(value);
+        out.extend_from_slice(b"\r\n");
     }
-    if let Some(value) = fields.cache_control {
-        field(out, b"cache-control: ", value.as_bytes());
+    match fields.cache {
+        Some(CacheMode::Immutable) => {
+            out.extend_from_slice(b"cache-control: public, max-age=31536000, immutable\r\n");
+        }
+        Some(CacheMode::Mutable) => out.extend_from_slice(b"cache-control: no-cache\r\n"),
+        None => {}
     }
-    if let Some(value) = fields.etag {
-        field(out, b"etag: ", value);
+    match fields.etag {
+        Some(Tag::Id(id)) => {
+            out.extend_from_slice(b"etag: \"");
+            out.extend_from_slice(id);
+            out.extend_from_slice(b"\"\r\n");
+        }
+        Some(Tag::Hash(hash)) => {
+            out.extend_from_slice(b"etag: ");
+            out.extend_from_slice(hash);
+            out.extend_from_slice(b"\r\n");
+        }
+        None => {}
     }
-    if let Some(length) = fields.content_length {
-        let _ = write!(out, "content-length: {length}\r\n");
+    if let Some(mut length) = fields.content_length {
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (length % 10) as u8;
+            length /= 10;
+            if length == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(b"content-length: ");
+        for &digit in &digits[at..] {
+            out.push(digit);
+        }
+        out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(SECURITY_HEADERS);
     if fields.close {
@@ -151,26 +220,25 @@ pub(super) fn head(out: &mut Vec<u8>, status: Status, fields: &Fields<'_>) {
     out.extend_from_slice(b"\r\n");
 }
 
-fn field(out: &mut Vec<u8>, name: &[u8], value: &[u8]) {
-    out.extend_from_slice(name);
-    out.extend_from_slice(value);
-    out.extend_from_slice(b"\r\n");
-}
+const DATE_LINE: usize = "date: Sun, 06 Nov 1994 08:49:37 GMT\r\n".len();
 
-/// Append the `date` field, formatting at most once a second per thread.
-fn push_date(out: &mut Vec<u8>) {
+/// The `date` field line, formatted at most once a second per thread.
+fn date_line() -> [u8; DATE_LINE] {
     thread_local! {
-        static CACHED: RefCell<(u64, String)> = const { RefCell::new((u64::MAX, String::new())) };
+        static CACHED: Cell<(u64, [u8; DATE_LINE])> = const { Cell::new((u64::MAX, [0; DATE_LINE])) };
     }
     let now = SystemTime::now();
     let second = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    CACHED.with_borrow_mut(|(cached_second, text)| {
-        if *cached_second != second {
-            *cached_second = second;
-            *text = httpdate::fmt_http_date(now);
-        }
-        field(out, b"date: ", text.as_bytes());
-    });
+    let (cached_second, line) = CACHED.get();
+    if cached_second == second {
+        return line;
+    }
+    let mut line = [0; DATE_LINE];
+    line[..6].copy_from_slice(b"date: ");
+    line[6..DATE_LINE - 2].copy_from_slice(httpdate::fmt_http_date(now).as_bytes());
+    line[DATE_LINE - 2..].copy_from_slice(b"\r\n");
+    CACHED.set((second, line));
+    line
 }
 
 /// Write every slice, in order. Tries the socket first and waits only when

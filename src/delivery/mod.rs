@@ -7,10 +7,14 @@
 //! 2. Admission: the id must be well formed and carry a valid MAC. Anything
 //!    else is a `404` before any cache or database work.
 //! 3. A content id whose `If-None-Match` names it is a `304` at once.
-//! 4. Take the entry from the cache. A miss loads on the runtime that owns
-//!    the database connections and is shared by concurrent requests.
+//! 4. Find the entry: the worker's own reference first, then the shared
+//!    cache. A miss loads on the runtime that owns the database connections
+//!    and is shared by concurrent requests.
 //! 5. Compare the validator, then answer `304`, or `200` with the body sent
-//!    as slices of the cached content and of the decoded query values.
+//!    as slices of the cached content and of the query values.
+//!
+//! With the worker's own reference, steps 4 and 5 and the `writev` are one
+//! synchronous call that writes no memory another core reads.
 
 mod http;
 
@@ -26,10 +30,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::cache::CachedSnippet;
-use crate::crypto::ID_LEN;
 use crate::db::models::{CacheMode, RouteId};
+use crate::renderer::Values;
 use crate::state::DeliveryState;
-use http::{Fields, Parsed, Request, Status};
+use http::{Fields, Parsed, Request, Status, Tag};
 
 /// How long a connection may sit between requests.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -119,7 +123,10 @@ async fn connection(
     let mut deadline = Instant::now() + IDLE_TIMEOUT;
     let mut head_began: Option<Instant> = None;
     let timer = tokio::time::sleep_until(deadline);
-    tokio::pin!(timer);
+    // Made once: a new `changed` per request would take the lock that all
+    // connections of all workers share.
+    let stopped = stop.changed();
+    tokio::pin!(timer, stopped);
 
     loop {
         match http::parse(&buf[start..filled]) {
@@ -182,7 +189,7 @@ async fn connection(
                 }
                 timer.as_mut().reset(deadline);
             }
-            _ = stop.changed(), if !draining => draining = true,
+            _ = &mut stopped, if !draining => draining = true,
         }
     }
 }
@@ -211,85 +218,195 @@ async fn respond(
         return plain(stream, head, Status::NotFound, close).await;
     }
 
-    let mut etag = ArrayVec::<u8, { ID_LEN + 2 }>::new();
-    let quoted_id = |etag: &mut ArrayVec<u8, { ID_LEN + 2 }>| {
-        etag.push(b'"');
-        etag.try_extend_from_slice(raw_id.as_bytes())
-            .expect("id fits");
-        etag.push(b'"');
-    };
-    let validator = request.if_none_match;
     // A content id is its own validator, so this needs no lookup.
-    if validator.is_some_and(|value| names_id(value, raw_id)) {
-        quoted_id(&mut etag);
-        return not_modified(stream, head, &etag, CacheMode::Immutable, close).await;
+    let own = Tag::Id(id.as_bytes());
+    if request
+        .if_none_match
+        .is_some_and(|value| own.matches(value))
+    {
+        return not_modified(stream, head, own, CacheMode::Immutable, close).await;
     }
 
-    let snippet = match load(state, id).await {
-        Ok(snippet) => snippet,
-        Err(status) => return plain(stream, head, status, close).await,
-    };
-    match snippet.cache_mode {
-        CacheMode::Immutable => quoted_id(&mut etag),
-        CacheMode::Mutable => etag
-            .try_extend_from_slice(
-                &state
-                    .signer
-                    .etag_bytes(&snippet.target_hash, query.as_bytes()),
-            )
-            .expect("etag fits"),
-    }
-    if validator.is_some_and(|value| value == etag.as_slice()) {
-        return not_modified(stream, head, &etag, snippet.cache_mode, close).await;
-    }
-
-    let mime = filename.and_then(guess_mime);
-    let content_type = match &mime {
-        Some(mime) => mime.as_ref().as_bytes(),
-        None => snippet.content_type.as_bytes(),
-    };
-
-    // Slot 0 is the head. The body follows as slices of the cached content
-    // and of the decoded values; nothing is copied unless there are more
-    // pieces than slots, and then only the surplus is.
-    let content: &str = &snippet.content;
-    let mut length = 0;
-    let mut surplus = Vec::new();
-    let values;
-    let mut slices = ArrayVec::<IoSlice<'_>, { MAX_PIECES + 2 }>::new();
-    slices.push(IoSlice::new(&[]));
-    if query.is_empty() || snippet.template.is_static() {
-        length = content.len();
-        slices.push(IoSlice::new(content.as_bytes()));
-    } else {
-        values = snippet.template.resolve(content, query);
-        snippet.template.render(content, &values, |piece| {
-            length += piece.len();
-            if slices.len() <= MAX_PIECES {
-                slices.push(IoSlice::new(piece));
-            } else {
-                surplus.extend_from_slice(piece);
-            }
-        });
-    }
-    if !surplus.is_empty() {
-        slices.push(IoSlice::new(&surplus));
-    }
-
-    http::head(
+    let mut reply = Reply {
         head,
-        Status::Ok,
-        &Fields {
-            content_type: Some(content_type),
-            cache_control: Some(cache_control(snippet.cache_mode)),
-            etag: Some(&etag),
-            content_length: Some(length),
-            close,
-        },
-    );
-    slices[0] = IoSlice::new(head);
-    let end = if request.head_only { 1 } else { slices.len() };
-    http::write_all(stream, &mut slices[..end]).await
+        values: Values::default(),
+        surplus: Vec::new(),
+        body: Body::None,
+        total: 0,
+    };
+    let ask = Ask {
+        request,
+        id: &id,
+        filename,
+        query,
+        close,
+    };
+    // The common case ends here: the worker's own reference, one `writev`.
+    let first = state.cache.near(&id, |snippet| {
+        reply.prepare(state, &ask, snippet);
+        match stream.try_write_vectored(&reply.slices(snippet)) {
+            Ok(sent) if sent == reply.total => Ok(None),
+            Ok(sent) => Ok(Some((snippet.clone(), sent))),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                Ok(Some((snippet.clone(), 0)))
+            }
+            Err(error) => Err(error),
+        }
+    });
+    let (snippet, sent) = match first {
+        Some(Ok(None)) => return Ok(()),
+        Some(Ok(Some(unfinished))) => unfinished,
+        Some(Err(error)) => return Err(error),
+        None => {
+            let snippet = match load(state, id).await {
+                Ok(snippet) => snippet,
+                Err(status) => return plain(stream, reply.head, status, close).await,
+            };
+            state.cache.keep(&id, &snippet);
+            reply.prepare(state, &ask, &snippet);
+            (snippet, 0)
+        }
+    };
+    let mut slices = reply.slices(&snippet);
+    let mut rest = &mut slices[..];
+    IoSlice::advance_slices(&mut rest, sent);
+    http::write_all(stream, rest).await
+}
+
+/// The parts of a request that shape its response.
+struct Ask<'r> {
+    request: &'r Request<'r>,
+    id: &'r RouteId,
+    filename: Option<&'r str>,
+    query: &'r str,
+    close: bool,
+}
+
+enum Body {
+    None,
+    Whole,
+    Rendered,
+}
+
+/// One response, held as what its slices point into. Preparing it and
+/// slicing it are apart so that the slices can be made again, without the
+/// work, when the first write did not take everything.
+struct Reply<'r> {
+    head: &'r mut Vec<u8>,
+    values: Values<'r>,
+    /// The pieces beyond [`MAX_PIECES`], joined.
+    surplus: Vec<u8>,
+    body: Body,
+    /// Bytes on the wire.
+    total: usize,
+}
+
+impl<'r> Reply<'r> {
+    /// Decide the status and format the head: `304` when the validator
+    /// matches, else `200`.
+    fn prepare(&mut self, state: &DeliveryState, ask: &Ask<'r>, snippet: &CachedSnippet) {
+        // The query changes the body only if there is a placeholder to
+        // fill. Otherwise the tag worked out at load is the tag.
+        let rendered = !ask.query.is_empty() && !snippet.template.is_static();
+        let keyed;
+        let etag = match snippet.cache_mode {
+            CacheMode::Immutable => Tag::Id(ask.id.as_bytes()),
+            CacheMode::Mutable if rendered => {
+                keyed = state
+                    .signer
+                    .etag_bytes(&snippet.target_hash, ask.query.as_bytes());
+                Tag::Hash(&keyed)
+            }
+            CacheMode::Mutable => Tag::Hash(&snippet.etag),
+        };
+        if ask
+            .request
+            .if_none_match
+            .is_some_and(|value| etag.matches(value))
+        {
+            let fields = Fields {
+                cache: Some(snippet.cache_mode),
+                etag: Some(etag),
+                close: ask.close,
+                ..Fields::default()
+            };
+            http::head(self.head, Status::NotModified, &fields);
+            (self.body, self.total) = (Body::None, self.head.len());
+            return;
+        }
+
+        let content: &str = &snippet.content;
+        let mut length = 0;
+        if rendered {
+            self.values = snippet.template.resolve(content, ask.query);
+            self.surplus.clear();
+            let (mut pieces, surplus) = (0, &mut self.surplus);
+            snippet.template.render(content, &self.values, |piece| {
+                length += piece.len();
+                pieces += 1;
+                if pieces > MAX_PIECES {
+                    surplus.extend_from_slice(piece);
+                }
+            });
+        } else {
+            length = content.len();
+        }
+
+        let mime = ask.filename.and_then(guess_mime);
+        let content_type = match &mime {
+            Some(mime) => mime.as_ref().as_bytes(),
+            None => snippet.content_type.as_bytes(),
+        };
+        http::head(
+            self.head,
+            Status::Ok,
+            &Fields {
+                content_type: Some(content_type),
+                cache: Some(snippet.cache_mode),
+                etag: Some(etag),
+                content_length: Some(length),
+                close: ask.close,
+            },
+        );
+        self.total = self.head.len();
+        self.body = if ask.request.head_only {
+            Body::None
+        } else {
+            self.total += length;
+            if rendered {
+                Body::Rendered
+            } else {
+                Body::Whole
+            }
+        };
+    }
+
+    /// The head, then the body as slices of the cached content and of the
+    /// decoded values. Nothing is copied here.
+    fn slices<'a>(
+        &'a self,
+        snippet: &'a CachedSnippet,
+    ) -> ArrayVec<IoSlice<'a>, { MAX_PIECES + 2 }> {
+        let mut slices = ArrayVec::new();
+        slices.push(IoSlice::new(self.head));
+        match self.body {
+            Body::None => {}
+            Body::Whole => slices.push(IoSlice::new(snippet.content.as_bytes())),
+            Body::Rendered => {
+                snippet
+                    .template
+                    .render(&snippet.content, &self.values, |piece| {
+                        if slices.len() <= MAX_PIECES {
+                            slices.push(IoSlice::new(piece));
+                        }
+                    });
+                if !self.surplus.is_empty() {
+                    slices.push(IoSlice::new(&self.surplus));
+                }
+            }
+        }
+        slices
+    }
 }
 
 /// The cached entry for a verified id, loading it on a miss.
@@ -301,14 +418,18 @@ async fn load(state: &DeliveryState, id: RouteId) -> Result<Arc<CachedSnippet>, 
         NotFound,
         Database(sqlx::Error),
     }
-    let (cache, repo) = (state.cache.clone(), state.repo.clone());
+    let (cache, repo, signer) = (
+        state.cache.clone(),
+        state.repo.clone(),
+        state.signer.clone(),
+    );
     let loaded = state
         .loader
         .spawn(async move {
             cache
                 .get_or_load(&id, || async {
                     match repo.fetch_for_delivery(&id).await {
-                        Ok(Some(record)) => Ok(CachedSnippet::from(record)),
+                        Ok(Some(record)) => Ok(CachedSnippet::new(record, &signer)),
                         Ok(None) => Err(Failure::NotFound),
                         Err(error) => Err(Failure::Database(error)),
                     }
@@ -335,12 +456,12 @@ async fn load(state: &DeliveryState, id: RouteId) -> Result<Arc<CachedSnippet>, 
 async fn not_modified(
     stream: &TcpStream,
     head: &mut Vec<u8>,
-    etag: &[u8],
+    etag: Tag<'_>,
     mode: CacheMode,
     close: bool,
 ) -> io::Result<()> {
     let fields = Fields {
-        cache_control: Some(cache_control(mode)),
+        cache: Some(mode),
         etag: Some(etag),
         close,
         ..Fields::default()
@@ -383,24 +504,9 @@ fn guess_mime(filename: &str) -> Option<mime_guess::Mime> {
 }
 
 /// Whether an `If-None-Match` value is exactly `"<id>"`.
-fn names_id(value: &[u8], raw_id: &str) -> bool {
-    let value = value.trim_ascii();
-    value.len() == ID_LEN + 2
-        && value[0] == b'"'
-        && value[ID_LEN + 1] == b'"'
-        && &value[1..=ID_LEN] == raw_id.as_bytes()
-}
-
 /// A content id never changes, so any cache may keep it for a year. A live
 /// route may be stored but must be revalidated: invalidation here cannot
 /// reach a cache in front of this server, and the strong ETag makes the
 /// check a cheap `304`.
-fn cache_control(mode: CacheMode) -> &'static str {
-    match mode {
-        CacheMode::Immutable => "public, max-age=31536000, immutable",
-        CacheMode::Mutable => "no-cache",
-    }
-}
-
 #[cfg(test)]
 mod tests;

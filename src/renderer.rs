@@ -36,6 +36,7 @@ pub struct Template {
 
 /// One decoded value per distinct key of a template, `None` where the query
 /// does not name the key.
+#[derive(Default)]
 pub struct Values<'q>(Vec<Option<Cow<'q, str>>>);
 
 #[inline]
@@ -123,9 +124,21 @@ impl Template {
     pub fn resolve<'q>(&self, source: &str, query: &'q str) -> Values<'q> {
         let mut values = vec![None; self.keys.len()];
         if !values.is_empty() {
-            for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+            for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+                // A pair without escapes is its own decoding, so it is
+                // borrowed. Any other goes through `form_urlencoded`.
+                let escaped = pair.bytes().any(|byte| byte == b'%' || byte == b'+');
+                let (key, value) = if escaped {
+                    let Some(decoded) = form_urlencoded::parse(pair.as_bytes()).next() else {
+                        continue;
+                    };
+                    decoded
+                } else {
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    (Cow::Borrowed(key), Cow::Borrowed(value))
+                };
                 let found = self.keys.binary_search_by(|range| {
-                    source[range.start as usize..range.end as usize].cmp(&key)
+                    source[range.start as usize..range.end as usize].cmp(&*key)
                 });
                 if let Ok(index) = found {
                     values[index] = Some(value);

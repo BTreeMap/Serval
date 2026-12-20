@@ -30,7 +30,7 @@ impl Plane {
             .connect_lazy("postgres://u:p@127.0.0.1:1/d")
             .unwrap();
         let signer = IdSigner::new("delivery-test-secret-delivery-test-secret");
-        let cache = DeliveryCache::new(1 << 20);
+        let cache = DeliveryCache::new(256 << 20);
         let state = DeliveryState {
             repo: Repository::new(pool),
             cache: cache.clone(),
@@ -91,7 +91,7 @@ impl Plane {
         };
         self.cache
             .get_or_load(&RouteId::parse(id).unwrap(), || async {
-                Ok::<_, Infallible>(CachedSnippet::from(record.clone()))
+                Ok::<_, Infallible>(CachedSnippet::new(record.clone(), &self.signer))
             })
             .await
             .unwrap();
@@ -218,13 +218,13 @@ async fn serves_a_route_with_its_stored_type_and_a_strong_validator() {
     assert_eq!(again.header("content-length"), None);
     assert_hardened(&again);
 
-    // The validator covers the query.
+    // No placeholder, so a query cannot change the body or its validator.
     client
         .send(&format!(
             "GET /{id}?a=1 HTTP/1.1\r\nIf-None-Match: {etag}\r\n\r\n"
         ))
         .await;
-    assert_eq!(client.read(false).await.status, 200);
+    assert_eq!(client.read(false).await.status, 304);
 }
 
 #[tokio::test]
@@ -248,6 +248,41 @@ async fn fills_placeholders_and_takes_the_type_from_the_file_name() {
 
     let unknown = client.get(&format!("/{id}/file.unknownext")).await;
     assert_eq!(unknown.header("content-type"), Some("text/plain"));
+
+    // The validator covers the query: it matches the same query only.
+    let etag = response.header("etag").unwrap().to_owned();
+    for (query, status) in [
+        ("port=8080&host=a%20b&port=9090", 304),
+        ("port=8080&host=a%20b&port=9091", 200),
+    ] {
+        client
+            .send(&format!(
+                "GET /{id}?{query} HTTP/1.1\r\nIf-None-Match: {etag}\r\n\r\n"
+            ))
+            .await;
+        assert_eq!(client.read(false).await.status, status, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn a_response_larger_than_the_socket_buffer_arrives_whole() {
+    let plane = Plane::start().await;
+    let half = 1 << 20;
+    let template = format!("{}{{{{v}}}}{}", "a".repeat(half), "b".repeat(half));
+    let expected = format!("{}MIDDLE{}", "a".repeat(half), "b".repeat(half));
+    let id = plane.route(&template, "text/plain").await;
+    let mut client = plane.connect().await;
+
+    // Three requests before the first read: no write can take a whole
+    // response, and the later two are answered from the worker's own
+    // reference, so both ways of resuming a write are used.
+    let request = format!("GET /{id}?v=MIDDLE HTTP/1.1\r\n\r\n");
+    client.send(&request.repeat(3)).await;
+    for _ in 0..3 {
+        let response = client.read(false).await;
+        assert_eq!(response.status, 200);
+        assert!(response.body == expected, "body differs");
+    }
 }
 
 #[tokio::test]
