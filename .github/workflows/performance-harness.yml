@@ -192,6 +192,20 @@ jobs:
           PERF_ASSERT_FORGED_REJECTION_PCT: "99"
           PERF_ASSERT_CONTROL_WRITE_SUCCESS_PCT: "80"
 
+      # CPU per request does not depend on the client or on neighbors the way
+      # requests per second do, so it is the number to compare between runs.
+      - name: Measure CPU per request
+        run: |
+          cargo bench --bench data_plane | tee target/data-plane-bench.txt
+          {
+            echo '## Data Plane CPU per request'
+            echo '```'
+            cat target/data-plane-bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          SERVAL_SKIP_FRONTEND_BUILD: "1"
+
       - name: Generate step summary
         if: always()
         run: |
