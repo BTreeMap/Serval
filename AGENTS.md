@@ -1,142 +1,154 @@
 # AGENTS.md
 
-Serval is a high-performance snippet delivery and templating service: a
-Rust/Axum backend with a React (Vite + TypeScript) frontend embedded into the
-binary via `rust-embed`. It runs a dual-server setup — a Control Plane
-(management API + UI) on **8080** and a Data Plane (delivery) on **3000** — over
-a pure Content-Addressed Storage (CAS) engine backed by **PostgreSQL only**.
+Serval = self-hosted snippet delivery. Rust/Axum server, React/Vite dashboard embedded via `rust-embed`, PostgreSQL 16+ only. One process, two listeners: Control Plane (API and dashboard, `8080`) and Data Plane (public `GET` delivery, `3000`). Goal: answer snippet request from memory, never with content older than last edit.
 
-This file is the always-on operating manual for coding agents. It is
-intentionally short; load the linked domain docs just-in-time for deeper work.
+## Docs
 
-## Tooling & Commands
+- README: users and operators, humanized prose, no implementation detail. This file: what next code change needs, caveman.
+- Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
+- Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
+- New or changed environment variable: update `src/config.rs`, README table, `.env.example` together.
 
-- Backend: `cargo` (stable, with `rustfmt` + `clippy`). Frontend: `npm`
-  (Node 24). Docker is required for PostgreSQL and the E2E integration suite.
-- Build the frontend before the backend — `build.rs` embeds `frontend/dist/`.
-- Agent skills live in the `.github/skills` git submodule. Clone with
-  `git clone --recurse-submodules`, or run
-  `git submodule update --init --recursive` on an existing checkout.
+## Principles
+
+Ranked; earlier wins on conflict.
+
+1. Stored data never breaks.
+2. Data Plane serves only verified ids, never stale content.
+3. Public plane holds least privilege.
+4. Authority lives in types.
+5. Hot path stays at its bound.
+6. Claims that matter are tested.
+7. Least code, least runtime.
+
+## 1. Stored data never breaks
+
+- Live deployments exist. Code may be rewritten freely; stored rows and issued URLs must keep working.
+- Schema = `src/db/schema.rs`, applied on every boot by `db::connect`. No migration runner. Every statement idempotent: `CREATE ... IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, guarded `DO` block. One statement per `sqlx::query` (extended protocol rejects several).
+- Schema change additive. New `NOT NULL` column needs default or backfill. Never drop or rename populated column or table without copy that keeps data.
+- `content_blocks` write-once: `INSERT ... ON CONFLICT DO NOTHING`. Never `UPDATE`, never `DELETE`.
+- `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. Each content `PATCH` and each restore appends one row, also when content is identical to current. Metadata change (`content_type`, `title`, `description`) appends no row.
+- Nothing deletes routes, blocks or history rows.
+- Every snippet = editable row in `routes`. No immutable snippet kind. Content id addresses one version; it is not a row in `routes`.
+- Persistent formats, change any and every issued URL dies:
+  - id = base64url without padding of 48 bytes = 32-byte prefix ‖ 16-byte MAC; 64 characters.
+  - MAC = first 16 bytes of `blake3::keyed_hash(key, prefix)`; key = `blake3::derive_key("serval route-id mac v1", ID_SIGNING_SECRET)`.
+  - Content id prefix = `blake3::hash(content)`; same value is `content_blocks.hash_id`. Depends on content bytes only, never on content type, file name or extension.
+  - Route id prefix = 32 CSPRNG bytes.
+- Placeholder grammar `{{[a-zA-Z0-9_]+}}` is contract with stored templates. Key absent from query stays literal. Repeated query key: last value wins.
+- ETag key (`"serval delivery etag v1"`) and cursor key (`"serval pagination cursor mac v1"`) protect transient values; changing them breaks no stored data.
+
+## 2. Data Plane serves only verified ids, never stale content
+
+- Order in `delivery::deliver`, never reorder: `RouteId::parse` (length, charset), `signer.verify` (constant time), `If-None-Match` shortcut for content ids, cache `get_or_load`, ETag compare, render. Failed parse or verify = `404`, same as unknown id. No cache or database work before verify.
+- Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh.
+- Both planes share one `DeliveryCache` handle in one process (`main.rs`). Split planes or run replicas = stale reads. Cross-process invalidation is out of scope.
+- Cache holds hits only. Unknown id = `Err` from loader, so nothing negative is cached. Concurrent misses for one id share one load.
+- Miss = one statement (`Repository::fetch_for_delivery`): `UNION ALL` of primary-key probe on `routes` and on `content_blocks`. At most one row.
+- Live route: `Cache-Control: no-cache`, ETag = keyed BLAKE3 over `target_hash ‖ raw query`. Content id: `public, max-age=31536000, immutable`, ETag = `"<id>"`. Every `200` carries strong ETag.
+- Cache bounded by bytes (`CACHE_BYTE_BUDGET`, moka weigher), never by entry count.
+
+## 3. Public plane holds least privilege
+
+- Data Plane: `GET /{id}` and `GET /{id}/{filename}` only. No authentication, no telemetry, no analytics state.
+- Data Plane pool pinned to `default_transaction_read_only = on` (`db::connect_read_only`). Schema never applied through it.
+- Every Data Plane response: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer`. Query values land in body unescaped; these headers keep any content type inert. Do not rewrite content types instead.
+- File name extension picks response MIME (`mime_guess`), else stored `content_type`. Never affects id.
+- Never log `DATABASE_URL` or `ID_SIGNING_SECRET`. `log_startup_config` logs every other setting.
+- Control Plane CORS is permissive. Safe only while credentials travel in headers. Cookie authentication = redesign CORS first.
+- Workflows: top-level `permissions: {}`; job that runs dependency code (`npm ci`, cargo build) gets read-only token; job with write token runs no build code. `docker-publish.yml` never runs on pull requests. Rust cache saved only by pushes to `main` or release tags.
+
+## 4. Authority lives in types
+
+- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, upserts user, reads admin role from `users.is_admin`. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
+- Route read or write needs owner or admin (`authorize_write`). List returns caller's own routes only.
+- Version preview and restore accept hash only when it is in that route's ledger. No path reads arbitrary blocks.
+- `RouteId`, `ContentHash`, `PageLimit` (1..=50) validate in `parse` at boundary. `from_signed` only for signer output.
+- Malformed id: Control Plane `400`, Data Plane `404`.
+- Cursor = `base64url(json ‖ 16-byte MAC)`, tagged by kind (`snippets_v1`, `history_v1`). Position, not capability: query still runs under caller's ownership check. Keyset only, never `OFFSET`. History cursor carries `snapshot_total` and `loaded_count` so `version_number` stays stable while ledger grows.
+- `Repository` holds no key: caller computes ids with `IdSigner`.
+- Tokens: `kid` required; signature, `iss`, `aud`, `exp` checked. Key set cached, refreshed on expiry or unknown `kid`. Key types `RSA` and `oct`.
+
+## 5. Hot path stays at its bound
+
+- Hit copies no content: body = `Bytes::from_owner` over `Arc<CachedSnippet>`. `RouteId` = `ArrayString<64>`, `Copy`, no heap.
+- Renderer (`renderer.rs`): `memchr::memmem` finds `{{`, one forward pass, worst case O(N) lexing. Parse query only after first valid placeholder; allocate output only after first replaced key. Template with nothing to replace returns borrowed.
+- Miss = 1 round trip.
+- Data Plane binds one `SO_REUSEPORT` socket per CPU on Unix, one listener elsewhere.
+- Hot path change: run `cargo bench` and performance harness before and after. Flamegraphs diagnose; harness report decides.
+
+## 6. Claims that matter are tested
+
+- Behavior change needs test in `tests/acceptance.rs`: real PostgreSQL via testcontainers, both planes over HTTP. Image tag `POSTGRES_TAG` = oldest supported major.
+- Must stay green whatever else changes: `cross_thread_invalidation`, `tolerant_rendering`, `content_addressed_delivery`, `infinite_ledger` (100 edits = 101 rows), `forged_ids_are_rejected_by_the_data_plane`.
+- Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. Thresholds = `PERF_*` variables; canonical set in `performance-harness.yml`. Report: `target/performance-harness-report.json`.
+- Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`.
+- Frontend tests run under `node --test` through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts` cover pure core; `src/public-assets.test.ts` checks files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
+- New assertion: reintroduce defect, see test fail, then keep it.
+- `npm run verify` = lint, test, build. Only way workflows and `Dockerfile` produce `frontend/dist`. No bare `npm run build` there.
+
+## 7. Least code, least runtime
+
+- First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
+- Invalid states unrepresentable. Errors: `thiserror` types, `anyhow` at boundary, never swallowed. `ApiError::Internal` logs cause, returns opaque body.
+- Comments rare: only what code cannot say. No doc comments restating names.
+- Dependencies latest stable; no unused crate or feature. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
+- Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`: change together. Node version in `Dockerfile` and `.github/actions/frontend/action.yml`: same.
+- `pprof` = dev-dependency for Unix only; release binary never links it.
+- Image = distroless `cc-debian13:nonroot` plus one binary.
+
+## Dashboard
+
+- `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `remote-data.ts` (`loading | success | failure`, failure keeps last good value), `pagination.ts`, `useRemoteQuery.ts`, `useCursorPager.ts`, `useInlineEdit.ts`, `errors.ts`, `format.ts`.
+- Derive, never store what render can compute. `react-hooks` lint complaint = change state shape; no `eslint-disable`.
+- Every request goes through `api.ts`. No `fetch` elsewhere. Dashboard never calls Data Plane.
+- Delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
+- Cursor is black box: store, send back, never parse. After create, update or restore: `refresh()` from first page, never patch loaded pages. Revalidation never answered from prefetch cache (`isRevalidation`).
+- `version_number` and `is_current` come from server, never from array position.
+- Only `ApiError` message reaches user (`messageOf`).
+- No client-side tracking.
+
+## Commands
 
 ```bash
-# Frontend — `verify` is lint + test + build as one step; never call them
-# separately in a script, a workflow, or a Dockerfile.
-cd frontend && npm ci && npm run verify
-
-# Backend quality gate (matches CI)
 cargo fmt --all -- --check
-cargo clippy --all-features -- -D warnings -A clippy::too_many_arguments
-cargo test
+cargo clippy --all-features --all-targets -- -D warnings
+cargo test                                                                 # unit
+cargo test --features integration --test acceptance -- --test-threads=1    # needs Docker
+cargo bench                                                                # hot path, divan
+cargo test --release --features integration --test performance_harness -- --ignored --nocapture
+RUSTFLAGS="-C force-frame-pointers=yes" cargo test --profile profiling --features integration,profiling \
+  --test performance_harness representative_hot_path_flamegraphs -- --ignored --nocapture
+cd frontend && npm ci && npm run verify                                    # lint, test, build
 ```
 
-Full test / E2E / Dockerized PostgreSQL commands →
-[docs/agents/testing.md](docs/agents/testing.md).
+`build.rs` runs `npm ci` (when `node_modules` missing) and `npm run build`, then cargo embeds `frontend/dist`. `SERVAL_SKIP_FRONTEND_BUILD=1` skips it; missing `dist` gets placeholder page. `npm run dev` proxies `/api` to `localhost:8080`.
 
-## Boundaries & Constraints
+## Layout
 
-- **Never prune `pointer_history`.** It is an infinite, append-only audit
-  ledger. Every update appends one row; no pruning, truncation, or retention cap
-  is ever applied. → [docs/agents/database.md](docs/agents/database.md).
-- **Never break the database to refactor code.** You may rewrite/rename/delete
-  Rust interfaces freely, but every schema-affecting change MUST ship a correct,
-  idempotent, data-preserving PostgreSQL migration. Data integrity is the one
-  hard exception to "ruthless refactoring".
-- **Never mutate content blocks.** `content_blocks` is immutable and addressed
-  by a signed content id — `Base64URL(BLAKE3(content) || keyed-MAC)`. Insert with
-  `ON CONFLICT DO NOTHING`; never update or delete a stored block.
-- **Keep content addressing pure.** A content block's id is the signed content
-  id: `BLAKE3(content)` as the 32-byte prefix plus a keyed MAC — deterministic
-  under the deployment `ID_SIGNING_SECRET` and independent of extension or MIME
-  type. This id is an internal, immutable pointer to one exact version (the Data
-  Plane serves it directly), **not** a user-facing snippet kind. Every snippet
-  is an editable route — do not reintroduce a non-editable "permalink" type or
-  derive the content prefix from anything but the content.
-- **Never serve an unverified id.** Every Data Plane read MUST pass the keyed-MAC
-  check (`IdSigner::verify`) before any cache or database lookup; a failed check
-  is a `404`. This stateless gate is the DoS mitigation — do not bypass it or
-  move it after the cache. → [docs/agents/delivery.md](docs/agents/delivery.md).
-- **Always evict the `moka` cache on writes.** A Control Plane write (`PATCH` or
-  restore) MUST invalidate the affected `id` in the Data Plane cache so the next
-  GET reflects the change. This is the **sole** freshness mechanism — there is no
-  TTL or background refresh. → [docs/agents/delivery.md](docs/agents/delivery.md).
-- **ETag-first delivery.** Every `200` carries a strong `ETag`. Content-addressed
-  ids use `"<id>"` as their validator (no computation); mutable routes use a
-  keyed BLAKE3 hash of `target_hash || raw_query` under a key distinct from the
-  id MAC. An `If-None-Match` match on a verified content-addressed id returns
-  `304` before any cache or DB work.
-- **Invalidation is the only freshness mechanism.** The Control Plane is the sole
-  writer and `content_blocks` are immutable, so a cached entry is provably current
-  between invalidations. There is **no** TTL, staleness window, serve-stale mode,
-  or background refresh — an entry leaves the cache only by explicit Control Plane
-  invalidation or byte-budget pressure. This requires both planes to **share one
-  cache handle in one process** (as `main.rs` wires them); splitting them across
-  processes would need a notification channel (e.g. Postgres `LISTEN/NOTIFY`) and
-  is out of scope. Mutable responses ship `Cache-Control: no-cache` so any edge
-  cache revalidates via the `ETag` (steady state: a cheap conditional GET →
-  `304`); immutable ids ship `max-age=1y, immutable`. The uncached miss path is
-  1-RTT. → [docs/agents/delivery.md](docs/agents/delivery.md).
-- **Don't bypass the storage layer.** Persistence goes through the shared pool;
-  don't open ad-hoc DB connections inside handlers.
-- **Frontend: don't call `fetch`/`axios` directly.** Use the shared API client
-  in `frontend/src/`. → [docs/agents/frontend.md](docs/agents/frontend.md).
-- **Never edit CI workflows** under `.github/workflows/` unless explicitly
-  asked, and never print `DATABASE_URL` or other secrets to logs/CI.
-
-## Definition of Done
-
-Work is complete only when the quality-gate commands above pass, every schema
-change is validated against the Dockerized PostgreSQL integration suite, and
-tests are added/updated for changed behavior. The four
-[acceptance criteria](docs/agents/testing.md#acceptance-criteria) must hold.
-The **PR Quality Gate** workflow must be green before review.
-
-## Agent Operating Contract
-
-Every session follows the standards in
-[docs/agents/engineering-standards.md](docs/agents/engineering-standards.md).
-Key always-on rules:
-
-- **Operate autonomously.** Make the most reasonable assumption on ambiguity,
-  document it, and proceed; only pause for destructive/irreversible actions.
-  Announce explicit completion — do not stop silently.
-- **Make invalid states unrepresentable**; push invariants into the type system.
-- **Refactor ruthlessly** (no internal backward-compat duty) and prune dead
-  code — except the database, where data integrity is non-negotiable.
-- **Keep files ≤ ~500 lines**; split into cohesive submodules as they grow.
-- **Handle errors idiomatically** (`Result`/`Option`, `?`, `thiserror`,
-  `anyhow`); never swallow them.
-- **Avoid reflexive `.clone()`/`Rc`/`Arc`/`Box<dyn _>`** to appease the borrow
-  checker — redesign data flow instead. Justified shared ownership (e.g.
-  `Arc<Pool>`, the `moka` cache handle) remains fine.
-
-## Agent Skills
-
-Reusable, project-agnostic agent skills are vendored as a **git submodule** at
-[.github/skills](.github/skills), tracking
-[BTreeMap/SKILLs](https://github.com/BTreeMap/SKILLs). Each skill is a
-self-contained `SKILL.md` — load it on demand when its description matches the
-task. **Hand-authored commit messages MUST follow the
-[git-commits](.github/skills/git-commits/SKILL.md) skill.**
-
-- **Don't edit skills in place.** The submodule is read-only here; propose
-  changes upstream in `BTreeMap/SKILLs`, then bump the pointer.
-- **Sync skills** by advancing the submodule and committing the new pointer:
-  ```bash
-  git submodule update --remote .github/skills
-  git commit -m "chore(skills): Bump skills submodule"
-  ```
-- **Fresh checkouts** must init submodules (`git clone --recurse-submodules` or
-  `git submodule update --init --recursive`); CI checkouts must pass
-  `submodules: recursive`.
-
-## Domain Documentation (load on demand)
-
-| When working on… | Read |
+| Path | Concern |
 |---|---|
-| CAS schema, models, migrations, the history ledger | [docs/agents/database.md](docs/agents/database.md) |
-| Data Plane delivery, `moka` cache, rendering | [docs/agents/delivery.md](docs/agents/delivery.md) |
-| Tests, CI gate, Dockerized E2E, acceptance criteria | [docs/agents/testing.md](docs/agents/testing.md) |
-| CPU profiling, flamegraphs, performance diagnosis | [docs/agents/profiling.md](docs/agents/profiling.md) |
-| React/TypeScript frontend & embedding | [docs/agents/frontend.md](docs/agents/frontend.md) |
-| Full engineering standards & output contract | [docs/agents/engineering-standards.md](docs/agents/engineering-standards.md) |
-| Reusable agent skills (commit style, authoring) | [.github/skills/README.md](.github/skills/README.md) |
+| `src/main.rs` | CLI (`serve`, `admin`), wiring of both planes, listeners |
+| `src/config.rs` | Environment variables, validation |
+| `src/crypto.rs` | `IdSigner`: ids, MAC, ETag, cursor MAC |
+| `src/db/` | Pools, schema, models, `Repository` queries |
+| `src/cache.rs` | `DeliveryCache` |
+| `src/delivery/` | Data Plane |
+| `src/renderer.rs` | Placeholder substitution |
+| `src/api/` | Control Plane: routes, handlers, `Caller`, cursors, embedded assets |
+| `src/auth/` | Auth modes, token validation, key set cache |
+| `tests/`, `benches/` | Acceptance suite, performance harness, hot path benchmarks |
+| `frontend/src/lib/` | Pure core |
+| `frontend/src/` | API client, sign-in, screens, `ui/` components |
+| `.github/skills` | Submodule of [BTreeMap/SKILLs](https://github.com/BTreeMap/SKILLs), read-only here; `.claude/skills` links to it; `sync-skills.yml` advances it |
+
+## Commits
+
+Conventional Commits. Imperative, capitalized subject, 70 characters max. Body wrapped at 72, says why. See [git-commit](.github/skills/git-commit/SKILL.md) skill (`git submodule update --init`). Small commits, each one builds. End every commit with:
+
+```text
+Co-authored-by: Joe Fang <25814618+MinecraftFuns@users.noreply.github.com>
+Co-Authored-By: Claude <noreply@anthropic.com>
+```
+
+No tool, session or tracking links in commit messages.

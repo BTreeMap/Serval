@@ -5,7 +5,6 @@ frontend/dist/
 **/*.tsbuildinfo
 .git/
 .github/
-docs/
 .env
 .env.*
 *.md
