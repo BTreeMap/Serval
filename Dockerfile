@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Stage 1: build the embedded frontend ----------------------------------
-FROM node:24-slim AS frontend
+FROM node:26-slim AS frontend
 WORKDIR /app/frontend
 
 # Install dependencies against the lockfile first for layer caching.
@@ -16,7 +16,7 @@ COPY frontend/ ./
 RUN npm run verify
 
 # ---- Stage 2: build the Rust binary ----------------------------------------
-FROM rust:1.96-slim-bookworm AS backend
+FROM rust:1.100.1-slim-trixie AS backend
 WORKDIR /app
 
 # Cache dependency compilation: copy manifests, then fetch.
@@ -36,7 +36,7 @@ ENV SERVAL_SKIP_FRONTEND_BUILD=1
 RUN cargo build --release --locked
 
 # ---- Stage 3: minimal, non-root runtime ------------------------------------
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=backend /app/target/release/serval /usr/local/bin/serval
 
 # Control Plane (8080) and Data Plane (3000).
