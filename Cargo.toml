@@ -54,6 +54,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "ti
 [target.'cfg(unix)'.dev-dependencies]
 pprof = { version = "0.15", default-features = false, features = ["flamegraph"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
 [[bench]]
 name = "data_plane"
 harness = false

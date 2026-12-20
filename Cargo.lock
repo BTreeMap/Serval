@@ -2967,6 +2967,7 @@ dependencies = [
  "httparse",
  "httpdate",
  "jsonwebtoken",
+ "libc",
  "memchr",
  "mimalloc",
  "mime_guess",

@@ -8,8 +8,16 @@
 //! server's own code. The kernel share is the TCP stack and, on loopback,
 //! includes delivering each response to the client's socket.
 //!
-//! `BENCH_SECS` (default 3) and `BENCH_CONNS` (default 32) size each run;
-//! `BENCH_ONLY` keeps the scenarios whose name contains it.
+//! Each scenario is then replayed against the floor: a bare `epoll` loop that
+//! answers every read with the same bytes the Data Plane sent, without looking
+//! at the request. It makes the same system calls, so its cost is what one
+//! request and one response cost on this kernel, and the gap to it is what
+//! the Data Plane adds.
+//!
+//! A shared machine only ever adds time, so each number is the best of
+//! `BENCH_ROUNDS` (default 5) runs of `BENCH_SECS` (default 1), with the
+//! Data Plane and the floor taking turns. `BENCH_CONNS` (default 32) sets the
+//! connections; `BENCH_ONLY` keeps the scenarios whose name contains it.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -40,6 +48,7 @@ mod linux {
     use tokio::sync::watch;
 
     const WORKER: &str = "serval-data-0";
+    const FLOOR: &str = "serval-floor";
     /// The header set a Cloudflare tunnel sends with a plain `curl` request.
     const HEADERS: &str = "Host: t.example.org\r\nUser-Agent: curl/8.14.1\r\nAccept: */*\r\n\
 Accept-Encoding: gzip, br\r\nCdn-Loop: cloudflare; loops=1\r\nCf-Connecting-Ip: 203.0.113.7\r\n\
@@ -94,14 +103,14 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
 
     /// The worker names itself once it runs, which can be after `spawn`
     /// returns, so look until the name shows.
-    fn worker_tid() -> u32 {
+    fn thread_named(name: &str) -> u32 {
         let find = || {
             std::fs::read_dir("/proc/self/task")
                 .unwrap()
                 .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
                 .find(|tid| {
                     std::fs::read_to_string(format!("/proc/self/task/{tid}/comm"))
-                        .is_ok_and(|comm| comm.trim() == WORKER)
+                        .is_ok_and(|comm| comm.trim() == name)
                 })
         };
         for _ in 0..1000 {
@@ -110,7 +119,7 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("no thread named {WORKER}");
+        panic!("no thread named {name}");
     }
 
     /// One request and its whole response. Returns the status line, the head
@@ -151,8 +160,121 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
         (status, head, length)
     }
 
-    fn measure(addr: SocketAddr, tid: u32, scenario: Scenario, conns: usize, secs: f64) {
-        let scenario = Arc::new(scenario);
+    /// The exact bytes the server answers `request` with, head and body apart.
+    fn capture(addr: SocketAddr, request: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream.write_all(request).unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 65536];
+        loop {
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0, "server closed the connection");
+            bytes.extend_from_slice(&chunk[..read]);
+            let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&bytes[..at + 4]).into_owned();
+            let length = if head.starts_with("HTTP/1.1 304") {
+                0
+            } else {
+                head.lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |value| value.parse().unwrap())
+            };
+            if bytes.len() == at + 4 + length {
+                let body = bytes.split_off(at + 4);
+                return (bytes, body);
+            }
+        }
+    }
+
+    /// The floor: one thread, one `epoll` set, and for every read one `writev`
+    /// of a fixed response. No parsing, no lookup, no runtime.
+    fn floor(head: Vec<u8>, body: Vec<u8>, stop: Arc<AtomicBool>) -> SocketAddr {
+        use std::os::fd::{AsRawFd, IntoRawFd};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::Builder::new()
+            .name(FLOOR.to_owned())
+            .spawn(move || unsafe {
+                let poll = libc::epoll_create1(0);
+                let watch = |fd: i32| {
+                    let mut event = libc::epoll_event {
+                        events: libc::EPOLLIN as u32,
+                        u64: fd as u64,
+                    };
+                    libc::epoll_ctl(poll, libc::EPOLL_CTL_ADD, fd, &mut event);
+                };
+                let accepting = listener.as_raw_fd();
+                watch(accepting);
+                let mut events = [libc::epoll_event { events: 0, u64: 0 }; 256];
+                let mut request = [0u8; 4096];
+                while !stop.load(Ordering::Relaxed) {
+                    let ready = libc::epoll_wait(poll, events.as_mut_ptr(), 256, 50);
+                    for event in &events[..ready.max(0) as usize] {
+                        let fd = event.u64 as i32;
+                        if fd == accepting {
+                            while let Ok((stream, _)) = listener.accept() {
+                                stream.set_nonblocking(true).unwrap();
+                                stream.set_nodelay(true).unwrap();
+                                watch(stream.into_raw_fd());
+                            }
+                            continue;
+                        }
+                        let read = libc::recv(fd, request.as_mut_ptr().cast(), request.len(), 0);
+                        if read == 0 {
+                            libc::close(fd);
+                            continue;
+                        }
+                        if read < 0 {
+                            continue;
+                        }
+                        let (mut head, mut body) = (&head[..], &body[..]);
+                        while !head.is_empty() || !body.is_empty() {
+                            let slices = [
+                                libc::iovec {
+                                    iov_base: head.as_ptr() as *mut _,
+                                    iov_len: head.len(),
+                                },
+                                libc::iovec {
+                                    iov_base: body.as_ptr() as *mut _,
+                                    iov_len: body.len(),
+                                },
+                            ];
+                            let sent = libc::writev(fd, slices.as_ptr(), 2);
+                            if sent < 0 {
+                                let mut wait = libc::pollfd {
+                                    fd,
+                                    events: libc::POLLOUT,
+                                    revents: 0,
+                                };
+                                libc::poll(&mut wait, 1, 1000);
+                                continue;
+                            }
+                            let sent = sent as usize;
+                            let from_head = sent.min(head.len());
+                            head = &head[from_head..];
+                            body = &body[sent - from_head..];
+                        }
+                    }
+                }
+                libc::close(poll);
+            })
+            .unwrap();
+        addr
+    }
+
+    /// (CPU, user, kernel) in microseconds per request, requests per second,
+    /// and the share of the interval the thread was busy.
+    fn measure(
+        addr: SocketAddr,
+        tid: u32,
+        scenario: &Arc<Scenario>,
+        conns: usize,
+        secs: f64,
+    ) -> [f64; 5] {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -187,7 +309,7 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
                 })
                 .collect();
 
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
             let (cpu0, count0, started) = (
                 thread_cpu(tid),
                 done.load(Ordering::Relaxed),
@@ -206,16 +328,14 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
 
             let requests = (count1 - count0) as f64;
             let micros = |after: u64, before: u64| (after - before) as f64 / requests / 1000.0;
-            println!(
-                "{:<20} {:>7.2} {:>7.2} {:>7.2} {:>10.0} {:>5.0}%",
-                scenario.name,
+            [
                 micros(cpu1.0, cpu0.0),
                 micros(cpu1.1, cpu0.1),
                 micros(cpu1.2, cpu0.2),
                 requests / elapsed.as_secs_f64(),
                 100.0 * (cpu1.0 - cpu0.0) as f64 / elapsed.as_nanos() as f64,
-            );
-        });
+            ]
+        })
     }
 
     pub fn run() {
@@ -225,9 +345,10 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(default)
         };
-        let (secs, conns) = (
-            setting("BENCH_SECS", 3.0),
+        let (secs, conns, rounds) = (
+            setting("BENCH_SECS", 1.0),
             setting("BENCH_CONNS", 32.0) as usize,
+            setting("BENCH_ROUNDS", 5.0) as usize,
         );
         let only = std::env::var("BENCH_ONLY").ok();
 
@@ -277,7 +398,7 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
             delivery::spawn_workers(vec![listener], &state, &stopped).unwrap();
             addr
         });
-        let tid = worker_tid();
+        let tid = thread_named(WORKER);
 
         let etag = main.block_on(async {
             let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -332,19 +453,68 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
         ];
 
         println!(
-            "Data Plane CPU per request, one worker thread, {conns} connections, {secs} s each"
+            "Data Plane CPU per request (us), one worker thread, {conns} connections, best of {rounds} x {secs} s"
         );
         println!(
-            "{:<20} {:>7} {:>7} {:>7} {:>10} {:>6}",
-            "scenario", "us/req", "user", "kernel", "req/s", "busy"
+            "floor = the same bytes from a bare epoll loop: one recv, one writev, no other work"
+        );
+        println!(
+            "{:<20} {:>6} {:>6} {:>6} {:>8} | {:>6} {:>6} {:>6} | {:>6} {:>6}",
+            "scenario",
+            "cpu",
+            "user",
+            "kernel",
+            "req/s",
+            "floor",
+            "user",
+            "kernel",
+            "over",
+            "ratio"
         );
         for scenario in scenarios {
             if only
                 .as_deref()
-                .is_none_or(|only| scenario.name.contains(only))
+                .is_some_and(|only| !scenario.name.contains(only))
             {
-                measure(addr, tid, scenario, conns, secs);
+                continue;
             }
+            let scenario = Arc::new(scenario);
+            let (head, body) = capture(addr, &scenario.request);
+            let stop = Arc::new(AtomicBool::new(false));
+            let floor_addr = floor(head, body, stop.clone());
+            let floor_tid = thread_named(FLOOR);
+            let best = |best: [f64; 5], run: [f64; 5]| if run[0] < best[0] { run } else { best };
+            let (mut ours, mut floor) = ([f64::MAX; 5], [f64::MAX; 5]);
+            for _ in 0..rounds {
+                ours = best(ours, measure(addr, tid, &scenario, conns, secs));
+                floor = best(
+                    floor,
+                    measure(floor_addr, floor_tid, &scenario, conns, secs),
+                );
+            }
+            stop.store(true, Ordering::Relaxed);
+            while std::fs::read_dir("/proc/self/task").unwrap().any(|entry| {
+                entry
+                    .ok()
+                    .and_then(|entry| std::fs::read_to_string(entry.path().join("comm")).ok())
+                    .is_some_and(|comm| comm.trim() == FLOOR)
+            }) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+
+            println!(
+                "{:<20} {:>6.2} {:>6.2} {:>6.2} {:>8.0} | {:>6.2} {:>6.2} {:>6.2} | {:>6.2} {:>5.2}x",
+                scenario.name,
+                ours[0],
+                ours[1],
+                ours[2],
+                ours[3],
+                floor[0],
+                floor[1],
+                floor[2],
+                ours[0] - floor[0],
+                ours[0] / floor[0],
+            );
         }
     }
 }
