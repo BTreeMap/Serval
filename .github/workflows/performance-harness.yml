@@ -250,9 +250,9 @@ jobs:
     timeout-minutes: 30
     # Keep symbol-bearing profiling output physically and by cache key separate
     # from stripped release and debug build artifacts.
+    # glibc target: pprof cannot unwind stacks in a static musl binary.
     env:
       CARGO_TARGET_DIR: target/ci-profiling
-      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
       RUSTFLAGS: "-C force-frame-pointers=yes"
     permissions:
       contents: read
@@ -260,12 +260,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain and musl
-        run: |
-          rustup show
-          rustup target add "$CARGO_BUILD_TARGET"
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Install Rust toolchain
+        run: rustup show
 
       # RUSTFLAGS is job-scoped so rust-cache includes the frame-pointer setting
       # in its environment hash as well as using this separate target root.
@@ -274,7 +270,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-serval-rust
-          shared-key: ci-profiling-x86_64-unknown-linux-musl
+          shared-key: ci-profiling
           workspaces: . -> target/ci-profiling
           cache-bin: false
           cache-workspace-crates: false
