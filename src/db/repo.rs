@@ -586,7 +586,7 @@ impl Repository {
     /// caller already has — `None` fetches the first (newest) page.
     /// `fetch_limit` should be the caller's page size *plus one*, matching the
     /// same "fetch one extra to detect more" convention as
-    /// [`list_routes_for_owner_page`]. The append-only ledger is never
+    /// [`Self::list_routes_for_owner_page`]. The append-only ledger is never
     /// truncated by this method — see [`Self::history_count`] for the exact
     /// total.
     pub async fn list_history_page(

@@ -83,9 +83,9 @@ jobs:
           sudo sysctl -w net.ipv4.tcp_fin_timeout=15
 
           # ── Listen backlog ───────────────────────────────────────────────────
-          # Raise the kernel ceiling to match the backlog the delivery server
-          # requests, so SYNs are not dropped at the kernel queue before hyper
-          # sees them during burst connection storms.
+          # Raise the kernel ceiling to match the backlog the Data Plane
+          # requests, so SYNs are not dropped at the kernel queue before the
+          # workers accept them during burst connection storms.
           sudo sysctl -w net.core.somaxconn=65535
           sudo sysctl -w net.ipv4.tcp_max_syn_backlog=65535
           # Increase the per-interface receive queue so packets are not dropped
