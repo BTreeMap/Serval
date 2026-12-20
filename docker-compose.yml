@@ -1,4 +1,4 @@
-# Local development and integration stack.
+# Local development stack.
 #
 # Brings up PostgreSQL 16 for Serval. Point the app at it with:
 #   export DATABASE_URL=postgres://serval:serval@localhost:5432/serval
@@ -47,6 +47,9 @@ services:
     ports:
       - "8080:8080"
       - "3000:3000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
 
   # Same service, but built from the local checkout instead of pulled from GHCR.
   # Selected via the `build` profile so the default `app` profile stays pull-only.
