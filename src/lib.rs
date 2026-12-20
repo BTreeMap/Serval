@@ -15,3 +15,8 @@ pub mod db;
 pub mod delivery;
 pub mod renderer;
 pub mod state;
+
+// musl's allocator takes one lock for every thread. Set here so tests and
+// benches measure the allocator the binary ships.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

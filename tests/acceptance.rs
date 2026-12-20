@@ -25,10 +25,13 @@ use serval::delivery;
 use serval::state::{ControlState, DeliveryState};
 use std::sync::Arc;
 use std::time::Duration;
-use testcontainers::ContainerAsync;
 use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, ImageExt};
 use testcontainers_modules::postgres::Postgres;
 use tokio::net::TcpListener;
+
+/// Oldest supported PostgreSQL; `docker-compose.yml` runs the same major.
+const POSTGRES_TAG: &str = "16-alpine";
 
 /// Deployment secret used by the test harness to key the route-id MAC.
 const TEST_ID_SECRET: &str = "acceptance-suite-id-signing-secret-please";
@@ -47,6 +50,7 @@ impl Harness {
     /// Boot PostgreSQL, connect, and serve both planes over a shared cache.
     async fn start() -> Self {
         let pg = Postgres::default()
+            .with_tag(POSTGRES_TAG)
             .start()
             .await
             .expect("failed to start postgres container");
@@ -407,6 +411,7 @@ struct OAuthHarness {
 impl OAuthHarness {
     async fn start() -> Self {
         let pg = Postgres::default()
+            .with_tag(POSTGRES_TAG)
             .start()
             .await
             .expect("failed to start postgres container");
@@ -484,7 +489,7 @@ impl OAuthHarness {
         encode(
             &header,
             &claims,
-            &EncodingKey::from_secret(&self.jwt_secret),
+            &EncodingKey::from_secret(&self.jwt_secret).unwrap(),
         )
         .expect("mint jwt")
     }
@@ -1314,7 +1319,7 @@ async fn invalid_or_expired_tokens_are_rejected() {
     let wrong_aud = encode(
         &wrong_aud_header,
         &wrong_aud_claims,
-        &EncodingKey::from_secret(&h.jwt_secret),
+        &EncodingKey::from_secret(&h.jwt_secret).unwrap(),
     )
     .expect("mint wrong-audience jwt");
     let resp = h
@@ -1341,7 +1346,7 @@ async fn invalid_or_expired_tokens_are_rejected() {
     let unknown_kid = encode(
         &unknown_kid_header,
         &unknown_kid_claims,
-        &EncodingKey::from_secret(&h.jwt_secret),
+        &EncodingKey::from_secret(&h.jwt_secret).unwrap(),
     )
     .expect("mint unknown-kid jwt");
     let resp = h

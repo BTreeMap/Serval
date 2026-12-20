@@ -1,235 +1,168 @@
 # Serval
 
-**Serval is a high-performance snippet delivery and templating engine.** It
-stores templated configurations and text snippets once, addresses them by
-content hash, and serves them at the edge with on-the-fly variable
-substitution over plain HTTP `GET`.
+A self-hosted service that stores text snippets and serves each one from its own URL, filling `{{placeholders}}` from the query string.
 
-> Building or modifying Serval with an AI coding agent? Start with
-> [AGENTS.md](AGENTS.md) and the docs under [docs/agents/](docs/agents/).
+Many tools read their configuration from a URL. Serval gives every snippet an unguessable URL that any HTTP client can fetch with a plain `GET`. You can edit the snippet later and the URL stays the same. Every version is kept, and you can bring any of them back.
 
-## What it does
+## What you get
 
-- **Pure content-addressed storage (CAS).** Raw templates are stored immutably,
-  keyed by a signed content id `Base64URL(BLAKE3(content) || keyed-MAC)`. The
-  same 20KB config uploaded 1,000 times is stored exactly once — absolute
-  byte-level deduplication.
-- **Every snippet is editable.** A snippet is an unguessable, signed route you
-  publish new versions to over time. Each version's content is also addressable
-  internally by its content hash — a deterministic, immutable pointer to that
-  exact revision the Data Plane can serve directly — but that is a delivery
-  detail, never a separate user-facing kind of snippet.
-- **Forgery-proof ids (DoS mitigation).** Every id carries a keyed MAC over its
-  prefix, so the Data Plane rejects forged or enumerated ids with a
-  constant-time check before any cache or database lookup. See
-  [docs/agents/delivery.md](docs/agents/delivery.md).
-- **Tolerant templating.** Snippets use `{{variable}}` placeholders filled from
-  standard query parameters (`GET /<id>?port=8080`). Unprovided placeholders are
-  left intact as literal text — universally client-compatible, no special
-  request format required.
-- **Versioned history.** Every update is recorded in an infinite, append-only
-  ledger so prior content states stay auditable — and any of them can be viewed
-  or restored.
-- **Embedded dashboard.** A React/Vite management UI is bundled into the binary;
-  no separate frontend deployment needed.
+- A URL per snippet that survives edits. The next request after an edit returns the new content.
+- Placeholders. `{{port}}` in a snippet becomes `8080` when the request ends in `?port=8080`. A placeholder the request does not fill is left as written.
+- Full history. Serval never deletes a version. You can read any earlier one and restore it.
+- A permanent URL for each version, for when a client must keep getting exactly the same bytes.
+- A dashboard for writing and editing snippets, built into the server.
+- Sign-in through any OpenID Connect provider or through Cloudflare Access.
+- One Docker image and PostgreSQL.
 
-## Architecture
+## Try it
 
-Serval runs two HTTP servers over a single PostgreSQL database:
-
-| Plane | Port | Role |
-|---|---|---|
-| **Control Plane** | `8080` | Management API (`/api/snippets`) + embedded React dashboard. Handles version-controlled writes. |
-| **Data Plane** | `3000` | Public, extreme-throughput delivery. `GET`-only, with template substitution and a byte-bounded in-memory `moka` read-through cache. |
-
-A `PATCH` on the Control Plane instantly evicts the affected entry from the Data
-Plane cache, so updates are reflected on the very next read.
-
-### Storage layout
-
-- `content_blocks` — deduplicated, immutable raw payloads, addressed by hash.
-- `routes` — active, editable snippet pointers at a content hash, with MIME
-  type.
-- `pointer_history` — append-only audit ledger of every pointer change.
-
-See [docs/agents/database.md](docs/agents/database.md) for the full schema.
-
-## Tech stack
-
-- **Backend:** Rust (Axum), PostgreSQL 16+, `moka` cache, BLAKE3 hashing &
-  keyed-MAC route ids.
-- **Frontend:** React + Vite + TypeScript, embedded via `rust-embed` at build
-  time.
-- **Delivery:** stateless by design — no custom telemetry; rely on edge logs.
-
-## Getting started
+You need Docker.
 
 ```bash
-# 1. Init submodules (agent skills live in .github/skills)
-git submodule update --init --recursive
-
-# 2. Run a local PostgreSQL (16+) and point Serval at it
-docker compose up -d postgres
-export DATABASE_URL=postgres://serval:serval@localhost:5432/serval
-
-# Set the route-id signing secret (required; >= 32 chars, keep it stable)
 export ID_SIGNING_SECRET="$(openssl rand -base64 48)"
-
-# 3. Build and run (build.rs builds and embeds frontend/dist/ automatically)
-cargo run --release
-# Control Plane + UI: http://localhost:8080
-# Data Plane:         http://localhost:3000
+docker compose --profile app up -d
 ```
 
-The database schema is applied idempotently on startup, so the first run needs
-no separate migration step. To run the whole stack — app included — in
-containers instead:
+The dashboard is at `http://localhost:8080`. Snippets are served from `http://localhost:3000`.
+
+The compose file is for trying Serval on your own machine. It runs without sign-in and publishes the database port. For a real deployment, run the image with the settings under [Configuration](#configuration) and put both ports behind HTTPS.
+
+## Use it
+
+The dashboard covers everything below. The same operations are available as a JSON API on port 8080.
 
 ```bash
-# Pull a published image and run the full stack (uses :stable by default)
-docker compose --profile app up
-
-# Or build the app from your local checkout instead of pulling
-docker compose --profile build up --build
-```
-
-## Container images
-
-Multi-arch images (`linux/amd64` + native `linux/arm64`) are published to the
-GitHub Container Registry at `ghcr.io/btreemap/serval`. Two rolling channels
-make the stability contract explicit:
-
-| Tag | Channel | When it moves |
-|---|---|---|
-| `:stable` | Vetted releases | Published from each `v*` version tag. Recommended for real deployments. |
-| `:latest` | Cutting edge | Republished on every `main` build **after the PR Quality Gate passes**, so community testers can exercise unreleased changes without running un-vetted code. |
-| `:vX.Y.Z`, `:vX.Y` | Pinned release | Immutable semantic-version tags for reproducible deploys. |
-
-```bash
-docker pull ghcr.io/btreemap/serval:stable   # production
-docker pull ghcr.io/btreemap/serval:latest   # help us test main
-```
-
-Point `docker compose` at a channel with `SERVAL_IMAGE_TAG` (defaults to
-`stable`):
-
-```bash
-SERVAL_IMAGE_TAG=latest docker compose --profile app up
-```
-
-## Using the API
-
-The Control Plane speaks JSON under `/api`. With the default `AUTH_MODE=none`
-every request is the local superuser, so no token is needed for local use.
-
-```bash
-# Create a snippet holding a template (returns an unguessable, signed id)
+# Create a snippet. The response carries its id.
 curl -s -X POST http://localhost:8080/api/snippets \
   -H 'content-type: application/json' \
   -d '{"content":"Hello {{name}} on {{port}}"}'
-# => {"id":"<id>", ...}
 
-# Fetch it from the Data Plane, substituting variables from the query string
-curl "http://localhost:3000/<id>?name=world&port=8080"
-# => Hello world on 8080   ({{name}}/{{port}} filled; unknown vars stay literal)
+# Fetch it, filling the placeholders.
+curl 'http://localhost:3000/<id>?name=world&port=8080'
+# Hello world on 8080
 
-# Publish a new version; the next GET reflects it
+# Publish a new version. The next fetch returns it.
 curl -s -X PATCH http://localhost:8080/api/snippets/<id> \
-  -H 'content-type: application/json' -d '{"content":"Goodbye"}'
+  -H 'content-type: application/json' \
+  -d '{"content":"Goodbye {{name}}"}'
 
-# List your snippets, newest-changed first (capped at 50/page; pass the
-# previous page's next_cursor to continue — there is no OFFSET/page number)
-curl -s http://localhost:8080/api/snippets
-# => {"snippets":[{"id":"<id>", ...}, ...],"next_cursor":"<opaque-token-or-null>","limit":50}
-curl -s "http://localhost:8080/api/snippets?limit=10&cursor=<next_cursor>"
-
-# Inspect a snippet: metadata plus the newest page of its version ledger.
-# `history_count` is always the exact total, independent of the page size.
+# Read the snippet and its newest versions.
 curl -s http://localhost:8080/api/snippets/<id>
-# => {"id":"<id>","history_count":101,"history":[{"target_hash":"<hash>",
-#     "version_number":101,"is_current":true, ...}, ...],
-#     "history_next_cursor":"<opaque-token-or-null>","history_limit":50}
 
-# Page through older versions
-curl -s "http://localhost:8080/api/snippets/<id>/history?cursor=<history_next_cursor>"
-# => {"history":[...],"next_cursor":"<opaque-token-or-null>","limit":50}
-
-# Restore an earlier version (repoints the snippet, appends a new version)
+# Restore an earlier version by the target_hash shown in its history.
 curl -s -X POST http://localhost:8080/api/snippets/<id>/restore \
-  -H 'content-type: application/json' -d '{"target_hash":"<hash>"}'
-
-# A version's content is also addressable directly by its hash on the Data
-# Plane (a deterministic, immutable pointer to that exact revision)
-curl "http://localhost:3000/<hash>"
+  -H 'content-type: application/json' \
+  -d '{"target_hash":"<hash>"}'
 ```
 
-When `AUTH_MODE=oauth`, send `Authorization: Bearer <jwt>`; identity comes from
-the token's `sub`, while the **admin** role is managed locally (see below).
+A snippet also has a title, a description and a content type. Set them with `title`, `description` and `content_type` in the same `POST` and `PATCH` bodies. Changing them does not create a version.
 
-When `AUTH_MODE=cloudflare`, put Serval's Control Plane behind a Cloudflare Zero
-Trust Access application. Cloudflare authenticates each user at the edge and
-injects a signed `Cf-Access-Jwt-Assertion` header, which Serval validates
-against your team's published certs — the dashboard signs in transparently with
-no token to paste. Identity comes from the token's `sub`; the admin role is
-still managed locally.
+To choose the content type per request, add a file name to the URL: `http://localhost:3000/<id>/config.yaml` is served as YAML. The name is yours to pick; only its extension matters.
+
+A `target_hash` is itself a valid id. `http://localhost:3000/<hash>` serves that one version for good, whatever happens to the snippet afterwards.
+
+Placeholder names use letters, digits and underscores. Values are URL-decoded and inserted as they are. When the query repeats a name, the last value is used.
+
+Lists come in pages of at most 50. Each response carries a `next_cursor`; pass it back as `?cursor=` to get the next page. `GET /api/snippets` lists your snippets, most recently changed first. `GET /api/snippets/<id>/history` pages through older versions.
+
+A request body can be up to 2 MiB.
 
 ## Configuration
 
-Serval is configured entirely through the environment (a local `.env` is loaded
-if present). See [.env.example](.env.example) for the full list.
+Serval reads its settings from the environment, and from a `.env` file in the working directory if there is one. [.env.example](.env.example) is a starting point.
 
-| Variable | Default | Purpose |
+| Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | _required_ | PostgreSQL connection string |
-| `ID_SIGNING_SECRET` | _required_ | Secret salt (>= 32 chars) keying the route-id MAC; keep stable per deployment |
-| `DATABASE_MAX_CONNECTIONS` | `16` | Pool size |
-| `CONTROL_PLANE_ADDR` | `0.0.0.0:8080` | Management API + UI bind address |
-| `DATA_PLANE_ADDR` | `0.0.0.0:3000` | Delivery bind address |
-| `DATA_PLANE_PUBLIC_URL` | _(guessed)_ | Public Data Plane base URL (e.g. `https://cdn.example.com`) advertised to the dashboard for "copy link"; unset falls back to `:3000` on the dashboard host |
-| `CACHE_BYTE_BUDGET` | `33554432` | Delivery cache size cap, in bytes. Entries are **never time-evicted**; freshness rests entirely on Control Plane invalidation (both planes share one in-process cache handle) |
-| `AUTH_MODE` | `none` | `none` (local superuser), `oauth`, or `cloudflare` |
-| `OAUTH_ISSUER` / `OAUTH_AUDIENCE` / `OAUTH_JWKS_URL` | — | Required when `AUTH_MODE=oauth` |
-| `CLOUDFLARE_TEAM_DOMAIN` / `CLOUDFLARE_AUDIENCE` | — | Required when `AUTH_MODE=cloudflare` |
+| `DATABASE_URL` | required | PostgreSQL 16 or later |
+| `ID_SIGNING_SECRET` | required | At least 32 characters. Every snippet URL depends on it |
+| `AUTH_MODE` | `none` | `none`, `oauth` or `cloudflare`. See [Sign-in](#sign-in) |
+| `DATA_PLANE_PUBLIC_URL` | none | Public address of port 3000, such as `https://cdn.example.com`. The dashboard uses it for the links it copies |
+| `CONTROL_PLANE_ADDR` | `0.0.0.0:8080` | Where the dashboard and API listen |
+| `DATA_PLANE_ADDR` | `0.0.0.0:3000` | Where snippets are served |
+| `DATABASE_MAX_CONNECTIONS` | `16` | Connections per pool. Serval opens two pools |
+| `CACHE_BYTE_BUDGET` | `33554432` | Memory for cached snippets, in bytes |
+| `RUST_LOG` | `info` | Log level |
 
-## Admin roles (CLI)
+Choose `ID_SIGNING_SECRET` once and keep it. Changing it turns every existing URL into a 404, and Serval has no tool to re-sign them.
 
-Authorization for writes is owner-or-admin, and the admin role lives in
-Serval's own `users` table rather than in any token claim. Manage it out of band
-with the CLI:
+Without `DATA_PLANE_PUBLIC_URL`, the dashboard assumes snippets are served from port 3000 on its own host. Set it whenever the two ports are published under different names.
+
+## Sign-in
+
+Port 8080 decides who may create and edit snippets. It has three modes.
+
+With `AUTH_MODE=none`, there is no sign-in. Every request acts as one administrator. Use it only where nobody else can reach port 8080.
+
+With `AUTH_MODE=oauth`, the dashboard signs you in with your OpenID Connect provider, using the authorization code flow with PKCE. Register Serval there as a public client whose redirect URI is `https://<dashboard host>/auth/callback`. API clients send `Authorization: Bearer <token>`. Serval accepts a token that is signed by a key from the provider's key set, names the configured issuer and audience, and has not expired. It reads RSA keys from the key set and skips elliptic-curve keys.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OAUTH_ISSUER` | required | Issuer URL, exactly as it appears in tokens |
+| `OAUTH_AUDIENCE` | required | Audience that tokens must carry |
+| `OAUTH_JWKS_URL` | required | Where the provider publishes its signing keys |
+| `OAUTH_CLIENT_ID` | required | Client id the dashboard signs in with |
+| `OAUTH_REDIRECT_URI` | required | `https://<dashboard host>/auth/callback` |
+| `OAUTH_SCOPES` | `openid profile email` | Scopes the dashboard asks for |
+| `OAUTH_JWKS_CACHE_TTL_SECS` | `300` | How long signing keys are cached. At least 60 |
+
+With `AUTH_MODE=cloudflare`, put port 8080 behind a Cloudflare Access application. Cloudflare signs each visitor in and adds a signed header to every request, which Serval checks against your team's keys. There is no sign-in screen.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLOUDFLARE_TEAM_DOMAIN` | required | `https://<team>.cloudflareaccess.com` |
+| `CLOUDFLARE_AUDIENCE` | required | The Access application's AUD tag |
+| `CLOUDFLARE_CERTS_CACHE_TTL_SECS` | `86400` | How long Cloudflare's keys are cached. At least 3600 |
+
+In both modes a user is the token's `sub` value. You see and edit your own snippets. An administrator can also read and edit anyone's snippet by its id. The administrator role is kept in Serval's database and is never taken from a token:
 
 ```bash
-serval admin promote <user-id>   # grant the admin role
-serval admin demote  <user-id>   # revoke it
-serval admin list                # list current admins
+serval admin promote <user-id>
+serval admin demote <user-id>
+serval admin list
 ```
 
-## Development
+With Docker, run the same commands as `docker compose run --rm serval admin list`.
 
-- Quality gate, integration tests, and CI: [docs/agents/testing.md](docs/agents/testing.md)
-- Database & migration rules: [docs/agents/database.md](docs/agents/database.md)
-- Delivery, caching & rendering internals: [docs/agents/delivery.md](docs/agents/delivery.md)
-- Frontend setup: [docs/agents/frontend.md](docs/agents/frontend.md)
-- Engineering standards: [docs/agents/engineering-standards.md](docs/agents/engineering-standards.md)
+## How it works
 
-### CI/CD security & caching
+Our goal is to answer a request for a snippet from memory, and never with content older than the last edit. The design has four parts.
 
-The GitHub Actions pipeline is built for least privilege and supply-chain
-containment:
+1. Content is stored once. Each version's text is saved under the BLAKE3 hash of its bytes. A snippet is a pointer to one of these blocks, and an edit saves a new block, moves the pointer and adds a line to the snippet's history. Blocks and history lines are never changed or removed.
+2. Ids are signed. An id is 64 characters: 32 bytes that name the snippet or the version, followed by a 16-byte keyed BLAKE3 tag made with `ID_SIGNING_SECRET`. Port 3000 checks the tag first. A request with a made-up id gets a 404 without a cache lookup or a database query.
+3. Reads come from an in-memory cache that has no expiry time. An entry leaves it only when the snippet is edited or when the cache is over its byte budget. The edit and the cache are in the same process, so the entry is gone before the edit returns.
+4. Caches in front of Serval stay correct too. A snippet URL is served with `Cache-Control: no-cache` and a strong `ETag`, so a CDN checks back on every request and usually gets a short 304. A version URL never changes, and is served as immutable for one year.
 
-- **Deny-all token default.** Every workflow sets `permissions: {}` at the top
-  and grants each job only the narrowest scope it needs.
-- **Build code never holds a write token.** Jobs that execute third-party code
-  (`npm install`, `cargo build` scripts/proc-macros) run read-only. Publishing
-  is split into separate jobs — releases are attached and images are pushed by
-  steps that run **no** build code — so a poisoned dependency has no
-  release/registry token to exfiltrate.
-- **`:latest` is gated.** Images are pushed to `:latest` only after the PR
-  Quality Gate passes on `main`; the publish workflow never runs on pull
-  requests, so untrusted PR code never sees a registry-write token.
-- **Poison-proof compiler cache.** Rust caching is shared for speed, but only
-  builds on `main` may *write* the cache while pull requests restore it
-  read-only — a PR cannot persist a poisoned artifact for a later trusted build.
+Port 3000 reads the database through connections that PostgreSQL holds to read-only transactions.
 
-## License
+## Limits
 
-See [LICENSE](LICENSE).
+We assume that anyone who holds a snippet URL may read the snippet. Port 3000 has no sign-in. Treat the URL as the secret, and do not store anything in a snippet that the URL's holders should not see.
+
+- Query values are inserted without escaping. Every response from port 3000 tells browsers not to guess the content type, not to run or embed anything in it, and not to send the URL as a referrer.
+- There is no delete. A snippet and its versions stay in the database, and their URLs keep working.
+- Run one instance. A second instance would go on serving its cached copy after an edit made through the first.
+- Snippets are UTF-8 text.
+
+## Backups and upgrades
+
+Back up the database and keep `ID_SIGNING_SECRET` with it. A restored database is only useful with the secret it was written under.
+
+To upgrade, pull the new image and restart. The server brings the database schema up to date when it starts.
+
+## Images
+
+Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/btreemap/serval`. An image holds two files: the server as one statically linked binary, and the CA certificates it needs to fetch sign-in keys.
+
+| Tag | Built from |
+|---|---|
+| `stable` | The newest release |
+| `X.Y.Z`, `X.Y` | One release, such as `0.0.4` |
+| `latest` | The newest commit on `main` that passed the checks |
+
+The compose file uses `stable`. Set `SERVAL_IMAGE_TAG` to use another tag, or run `docker compose --profile build up --build` to build from your checkout. Each release also carries binaries for Linux, macOS and Windows. The Linux binaries are the ones in the images and run on any distribution.
+
+## Contributing
+
+Build commands, code layout and the rules every change follows are in [AGENTS.md](AGENTS.md).
+
+MIT licensed.

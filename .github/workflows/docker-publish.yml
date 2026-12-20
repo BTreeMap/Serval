@@ -1,39 +1,28 @@
 name: Docker Publish
 
-# Image tag convention:
-#   :latest — cutting-edge main builds, published only after the PR Quality
-#             Gate succeeds on main (community testers track this tag).
-#   :stable — vetted releases, published from `v*` version tags alongside the
-#             matching semantic-version tags.
+# latest: each commit on main that passed the Quality Gate.
+# stable and X.Y.Z: each v* tag.
 on:
-  # Gate :latest on a green CI run: publish only when the quality gate passes
-  # on the default branch, never on a raw push.
   workflow_run:
-    workflows: ["PR Quality Gate"]
+    workflows: ["Quality Gate"]
     types: [completed]
     branches: [main]
   push:
     tags: ["v*"]
   workflow_dispatch:
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
-
-# Deny-all by default; each job opts into the narrowest scope it needs. Only the
-# image-publishing jobs get `packages: write`, and this workflow never runs on
-# pull requests, so untrusted PR code never sees a registry-write token.
 permissions: {}
 
+env:
+  REGISTRY: ghcr.io
+
 jobs:
-  # Build each platform natively on its own runner — arm64 is a first-class
-  # citizen built on a real arm64 host, never cross-compiled under QEMU. Each
-  # build is pushed by digest only; the manifest list is assembled afterwards.
+  # Each platform builds on its own runner, is run once against PostgreSQL,
+  # and is pushed by digest. The merge job joins the digests under the tags.
   build:
     name: Build (${{ matrix.platform }})
-    # A workflow_run gains package-write privileges, so it must only follow the
-    # green quality gate caused by a push to this repository's default branch —
-    # never a pull-request run. Tag and manual releases are maintainer actions.
+    # workflow_run carries a registry token, so it must follow a green gate
+    # for a push to this repository's default branch, never a pull request.
     if: >-
       ${{ github.event_name != 'workflow_run' ||
           (github.event.workflow_run.conclusion == 'success' &&
@@ -54,69 +43,60 @@ jobs:
             runner: ubuntu-24.04-arm
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          submodules: recursive
-          # For workflow_run events, build the exact commit CI validated.
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      - name: Normalize image name
-        # GHCR requires a lowercase repository path; github.repository may be
-        # mixed-case (e.g. BTreeMap/Serval), so downcase it for every ref below.
-        run: echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
-        env:
-          IMAGE_NAME: ${{ env.IMAGE_NAME }}
-
-      - name: Prepare platform pair
-        run: echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
+      - name: Set image name and platform pair
+        run: |
+          echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
         env:
           PLATFORM: ${{ matrix.platform }}
 
-      - name: Extract metadata (labels)
-        id: meta
-        uses: docker/metadata-action@v5
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build
+        uses: docker/build-push-action@v7
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: serval:smoke
+          cache-from: type=gha,scope=serval-image-${{ env.PAIR }}
+          cache-to: type=gha,mode=max,scope=serval-image-${{ env.PAIR }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Smoke test
+        run: .github/smoke.sh serval:smoke
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push by digest
-        id: build
-        uses: docker/build-push-action@v6
+      - name: Push by digest
+        id: push
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # Cargo runs inside Docker, so BuildKit's container-layer cache is
-          # intentionally separate from the host rust-cache target roots.
-          cache-from: type=gha,scope=serval-image-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,mode=max,scope=serval-image-${{ env.PLATFORM_PAIR }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=serval-image-${{ env.PAIR }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          digest="${{ steps.build.outputs.digest }}"
+          digest="${{ steps.push.outputs.digest }}"
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
-      - name: Upload digest
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: digests-${{ env.PLATFORM_PAIR }}
+          name: digests-${{ env.PAIR }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
-  # Combine the per-architecture digests into a single multi-arch manifest list
-  # and apply the human-facing tags (branch, semver, sha).
   merge:
     name: Publish multi-arch manifest
     runs-on: ubuntu-latest
@@ -125,35 +105,28 @@ jobs:
       packages: write
 
     steps:
-      - name: Normalize image name
-        # GHCR requires a lowercase repository path; github.repository may be
-        # mixed-case (e.g. BTreeMap/Serval), so downcase it for every ref below.
-        run: echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
-        env:
-          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+      - name: Set image name
+        run: echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
-      - name: Download digests
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata (tags)
+      - name: Extract tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -166,9 +139,7 @@ jobs:
         run: |
           docker buildx imagetools create \
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
+            $(printf "${IMAGE}@sha256:%s " *)
 
       - name: Inspect published image
-        run: |
-          docker buildx imagetools inspect \
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools inspect "${IMAGE}:${{ steps.meta.outputs.version }}"

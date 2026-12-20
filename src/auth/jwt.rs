@@ -220,14 +220,14 @@ mod tests {
     const AUDIENCE: &str = "serval";
 
     fn validator() -> JwtValidator {
-        let key = DecodingKey::from_secret(SECRET);
+        let key = DecodingKey::from_secret(SECRET).unwrap();
         JwtValidator::with_static_key(ISSUER.to_owned(), AUDIENCE.to_owned(), KID, key)
     }
 
     fn mint(claims: serde_json::Value) -> String {
         let mut header = Header::new(Algorithm::HS256);
         header.kid = Some(KID.to_owned());
-        encode(&header, &claims, &EncodingKey::from_secret(SECRET)).unwrap()
+        encode(&header, &claims, &EncodingKey::from_secret(SECRET).unwrap()).unwrap()
     }
 
     fn future_exp() -> i64 {
@@ -308,7 +308,7 @@ mod tests {
                 "aud": AUDIENCE,
                 "exp": future_exp(),
             }),
-            &EncodingKey::from_secret(SECRET),
+            &EncodingKey::from_secret(SECRET).unwrap(),
         )
         .unwrap();
         // Refresh will fail (no server), surfacing as an error — never a panic.
