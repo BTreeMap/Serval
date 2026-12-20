@@ -151,7 +151,7 @@ To upgrade, pull the new image and restart. The server brings the database schem
 
 ## Images
 
-Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/btreemap/serval`.
+Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/btreemap/serval`. An image holds two files: the server as one statically linked binary, and the CA certificates it needs to fetch sign-in keys.
 
 | Tag | Built from |
 |---|---|
@@ -159,7 +159,7 @@ Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/btreemap/se
 | `X.Y.Z`, `X.Y` | One release, such as `0.0.4` |
 | `latest` | The newest commit on `main` that passed the checks |
 
-The compose file uses `stable`. Set `SERVAL_IMAGE_TAG` to use another tag, or run `docker compose --profile build up --build` to build from your checkout. Each release also carries binaries for Linux, macOS and Windows.
+The compose file uses `stable`. Set `SERVAL_IMAGE_TAG` to use another tag, or run `docker compose --profile build up --build` to build from your checkout. Each release also carries binaries for Linux, macOS and Windows. The Linux binaries are the ones in the images and run on any distribution.
 
 ## Contributing
 

@@ -74,6 +74,7 @@ Ranked; earlier wins on conflict.
 - Hit copies no content: body = `Bytes::from_owner` over `Arc<CachedSnippet>`. `RouteId` = `ArrayString<64>`, `Copy`, no heap.
 - Renderer (`renderer.rs`): `memchr::memmem` finds `{{`, one forward pass, worst case O(N) lexing. Parse query only after first valid placeholder; allocate output only after first replaced key. Template with nothing to replace returns borrowed.
 - Miss = 1 round trip.
+- Global allocator = mimalloc, set in `lib.rs` for every target so tests and benches measure what ships. musl's own allocator takes one lock for all threads and cuts harness throughput by more than half. Default build, not `secure`.
 - Data Plane binds one `SO_REUSEPORT` socket per CPU on Unix, one listener elsewhere.
 - Hot path change: run `cargo bench` and performance harness before and after. Flamegraphs diagnose; harness report decides.
 
@@ -81,10 +82,11 @@ Ranked; earlier wins on conflict.
 
 - Behavior change needs test in `tests/acceptance.rs`: real PostgreSQL via testcontainers, both planes over HTTP. Image tag `POSTGRES_TAG` = oldest supported major.
 - Must stay green whatever else changes: `cross_thread_invalidation`, `tolerant_rendering`, `content_addressed_delivery`, `infinite_ledger` (100 edits = 101 rows), `forged_ids_are_rejected_by_the_data_plane`.
-- Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. Thresholds = `PERF_*` variables; canonical set in `performance-harness.yml`. Report: `target/performance-harness-report.json`.
+- Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. CI runs it on `x86_64-unknown-linux-musl`, the build the image ships. Thresholds = `PERF_*` variables; canonical set in `performance-harness.yml`. Report: `target/performance-harness-report.json`.
 - Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`.
 - Frontend tests run under `node --test` through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts` cover pure core; `src/public-assets.test.ts` checks files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
 - New assertion: reintroduce defect, see test fail, then keep it.
+- `docker-publish.yml` runs `.github/smoke.sh` on each built image before push: read-only root, no capabilities, create through Control Plane, fetch from Data Plane. It follows green `Quality Gate` on `main` only.
 - `npm run verify` = lint, test, build. Only way workflows and `Dockerfile` produce `frontend/dist`. No bare `npm run build` there.
 
 ## 7. Least code, least runtime
@@ -95,7 +97,8 @@ Ranked; earlier wins on conflict.
 - Dependencies latest stable; no unused crate or feature. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
 - Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`: change together. Node version in `Dockerfile` and `.github/actions/frontend/action.yml`: same.
 - `pprof` = dev-dependency for Unix only; release binary never links it.
-- Image = distroless `cc-debian13:nonroot` plus one binary.
+- Image = `scratch` plus static musl `/serval` plus CA bundle, one layer, uid 65532; runs read-only with no capabilities. New runtime file only if binary cannot run without it. Never back to glibc: it puts far more C in process than musl. arm64 binary is non-PIE (Rust aarch64 musl has no static-pie); accepted.
+- `Dockerfile` = only Linux build recipe. Image and Linux release binaries both come out of it (`build-binaries.yml` exports image root).
 
 ## Dashboard
 
@@ -114,7 +117,8 @@ Ranked; earlier wins on conflict.
 cargo fmt --all -- --check
 cargo clippy --all-features --all-targets -- -D warnings
 cargo test                                                                 # unit
-cargo test --features integration --test acceptance -- --test-threads=1    # needs Docker
+cargo test --features integration -- --test-threads=1                      # unit and acceptance, needs Docker
+docker build -t serval:dev . && .github/smoke.sh serval:dev                # image as shipped
 cargo bench                                                                # hot path, divan
 cargo test --release --features integration --test performance_harness -- --ignored --nocapture
 RUSTFLAGS="-C force-frame-pointers=yes" cargo test --profile profiling --features integration,profiling \
