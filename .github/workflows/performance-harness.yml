@@ -195,6 +195,8 @@ jobs:
       # CPU per request does not depend on the client or on neighbors the way
       # requests per second do, so it is the number to compare between runs.
       - name: Measure CPU per request
+        # Named shell: pipefail, so a failed bench fails the step.
+        shell: bash
         run: |
           cargo bench --bench data_plane | tee target/data-plane-bench.txt
           {

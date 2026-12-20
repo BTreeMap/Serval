@@ -92,15 +92,25 @@ X-Forwarded-For: 203.0.113.7\r\nX-Forwarded-Proto: https\r\n";
         (total, ticks(11), ticks(12))
     }
 
+    /// The worker names itself once it runs, which can be after `spawn`
+    /// returns, so look until the name shows.
     fn worker_tid() -> u32 {
-        std::fs::read_dir("/proc/self/task")
-            .unwrap()
-            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
-            .find(|tid| {
-                std::fs::read_to_string(format!("/proc/self/task/{tid}/comm"))
-                    .is_ok_and(|comm| comm.trim() == WORKER)
-            })
-            .expect("data plane worker thread")
+        let find = || {
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+                .find(|tid| {
+                    std::fs::read_to_string(format!("/proc/self/task/{tid}/comm"))
+                        .is_ok_and(|comm| comm.trim() == WORKER)
+                })
+        };
+        for _ in 0..1000 {
+            if let Some(tid) = find() {
+                return tid;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no thread named {WORKER}");
     }
 
     /// One request and its whole response. Returns the status line, the head
