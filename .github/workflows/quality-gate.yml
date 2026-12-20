@@ -1,4 +1,4 @@
-name: PR Quality Gate
+name: Quality Gate
 
 on:
   pull_request:
@@ -9,9 +9,6 @@ concurrency:
   group: quality-gate-${{ github.ref }}
   cancel-in-progress: true
 
-# Deny-all by default; this workflow only ever reads the checked-out code. No
-# job here writes packages, contents, or any other scope, so a malicious PR or a
-# compromised build dependency has no privileged token to exfiltrate.
 permissions: {}
 
 env:
@@ -21,25 +18,19 @@ jobs:
   backend:
     name: Backend (fmt, clippy, tests)
     runs-on: ubuntu-latest
-    # The debug target root is shared only with other debug CI builds. It is
-    # deliberately disjoint from release and profiling artifacts.
     env:
       CARGO_TARGET_DIR: target/ci-debug
+      SERVAL_SKIP_FRONTEND_BUILD: "1"
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Install Rust toolchain
         run: rustup show
 
-      # Cache only dependency artifacts and use a typed target root. PRs may
-      # restore the default branch's cache but only a push of trusted main code
-      # may save it, so no PR can poison a cache consumed by trusted CI.
-      - name: Cache Rust debug dependencies
-        uses: Swatinem/rust-cache@v2
+      # Pull requests restore the cache; only pushes to main save it.
+      - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-serval-rust
           shared-key: ci-debug
@@ -53,22 +44,16 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --all-features --all-targets -- -D warnings
-        env:
-          SERVAL_SKIP_FRONTEND_BUILD: "1"
 
-      - name: Unit tests
-        run: cargo test
-        env:
-          SERVAL_SKIP_FRONTEND_BUILD: "1"
+      # The acceptance suite starts its own PostgreSQL through Docker.
+      - name: Unit and acceptance tests
+        run: cargo test --features integration -- --test-threads=1
 
   frontend:
-    name: Frontend (build, lint, test)
+    name: Frontend (lint, test, build)
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
       - uses: ./.github/actions/frontend

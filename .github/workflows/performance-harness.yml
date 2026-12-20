@@ -29,30 +29,29 @@ jobs:
     name: Extreme-load performance harness
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    # Preserve a typed release target that the native Linux release matrix can
-    # reuse. CARGO_BUILD_TARGET gives it an explicit nested target triple.
+    # Measure the static musl build, the one the image ships.
     env:
       CARGO_TARGET_DIR: target/ci-release
-      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
     permissions:
       contents: read
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
-      - name: Install Rust toolchain
-        run: rustup show
+      - name: Install Rust toolchain and musl
+        run: |
+          rustup show
+          rustup target add "$CARGO_BUILD_TARGET"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
 
-      # Release artifacts are structurally isolated from debug and profiling.
-      # Only trusted pushes to main save; scheduled and manually dispatched runs
-      # may restore but can never publish a cache entry.
+      # Only pushes to main save the cache; scheduled and manual runs restore.
       - name: Cache Rust release dependencies
         uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-serval-rust
-          shared-key: ci-release-x86_64-unknown-linux-gnu
+          shared-key: ci-release-x86_64-unknown-linux-musl
           workspaces: . -> target/ci-release
           cache-bin: false
           cache-workspace-crates: false
@@ -253,17 +252,20 @@ jobs:
     # from stripped release and debug build artifacts.
     env:
       CARGO_TARGET_DIR: target/ci-profiling
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
       RUSTFLAGS: "-C force-frame-pointers=yes"
     permissions:
       contents: read
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
-      - name: Install Rust toolchain
-        run: rustup show
+      - name: Install Rust toolchain and musl
+        run: |
+          rustup show
+          rustup target add "$CARGO_BUILD_TARGET"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
 
       # RUSTFLAGS is job-scoped so rust-cache includes the frame-pointer setting
       # in its environment hash as well as using this separate target root.
@@ -272,7 +274,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-serval-rust
-          shared-key: ci-profiling
+          shared-key: ci-profiling-x86_64-unknown-linux-musl
           workspaces: . -> target/ci-profiling
           cache-bin: false
           cache-workspace-crates: false

@@ -5,83 +5,59 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
-# Deny-all by default. The release-write token is granted only to the dedicated
-# `release` job below, which runs no third-party build code.
 permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Linux binaries come out of the Dockerfile, so a release asset is the same
+  # static binary the image runs. macOS and Windows build with cargo.
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.asset }}
     runs-on: ${{ matrix.os }}
-    # `--target` nests selected-target output under this release-only root. The
-    # cache key below still distinguishes every target triple explicitly.
-    env:
-      CARGO_TARGET_DIR: target/ci-release
-      CARGO_BUILD_TARGET: ${{ matrix.target }}
-    # Read-only: this job runs untrusted third-party code (npm install scripts,
-    # cargo build scripts/proc-macros). Keeping it without write scopes means a
-    # poisoned dependency has no release/packages token to steal. The compiled
-    # artifacts are handed to the privileged `release` job out-of-band.
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            asset_name: serval-linux-amd64
-            bin: serval
-          # arm64 is a first-class citizen: built natively on an arm64 runner
-          # instead of cross-compiling, matching the Docker build strategy.
+          - os: ubuntu-latest
+            asset: serval-linux-amd64
+            image_scope: serval-image-linux-amd64
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            asset_name: serval-linux-arm64
-            bin: serval
+            asset: serval-linux-arm64
+            image_scope: serval-image-linux-arm64
           - os: macos-26
-            target: aarch64-apple-darwin
-            asset_name: serval-macos-arm64
+            asset: serval-macos-arm64
             bin: serval
           - os: macos-26-intel
-            target: x86_64-apple-darwin
-            asset_name: serval-macos-amd64
+            asset: serval-macos-amd64
             bin: serval
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset_name: serval-windows-amd64.exe
+            asset: serval-windows-amd64.exe
             bin: serval.exe
 
     steps:
       - uses: actions/checkout@v7
+
+      - if: matrix.image_scope
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build with the Dockerfile
+        if: matrix.image_scope
+        uses: docker/build-push-action@v7
         with:
-          submodules: recursive
+          context: .
+          outputs: type=local,dest=out
+          cache-from: type=gha,scope=${{ matrix.image_scope }}
 
-      # Builds and verifies in one step: this job's `dist/` is what gets embedded
-      # into the released binary, so it must not be able to skip the checks.
-      - uses: ./.github/actions/frontend
+      - if: matrix.bin
+        uses: ./.github/actions/frontend
 
-      - name: Install Rust target
-        run: rustup target add ${{ matrix.target }}
-
-      # rust-cache recognizes Cargo's nested target-triple directories beneath
-      # this release-only root. The target-triple key prevents cross-target
-      # reuse; only a release tag push may save, so a PR and a manually
-      # dispatched arbitrary ref can only restore caches.
-      - name: Cache Rust release dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v1-serval-rust
-          shared-key: ci-release-${{ matrix.target }}
-          workspaces: . -> target/ci-release
-          cache-bin: false
-          cache-workspace-crates: false
-          save-if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build with cargo
+        if: matrix.bin
+        run: cargo build --release --locked
         env:
           SERVAL_SKIP_FRONTEND_BUILD: "1"
 
@@ -89,18 +65,19 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp "${CARGO_TARGET_DIR}/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.asset_name }}"
+          if [ -n "${{ matrix.bin }}" ]; then
+            cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+          else
+            cp out/serval "dist/${{ matrix.asset }}"
+          fi
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.asset_name }}
-          path: dist/${{ matrix.asset_name }}
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
-  # Privileged publish step, isolated from all build code. It only downloads the
-  # already-built artifacts and attaches them to the release, so the
-  # `contents: write` token is never exposed to npm/cargo dependency code.
+  # Holds the release token and runs no build code.
   release:
     name: Attach binaries to release
     needs: build
@@ -109,14 +86,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download built binaries
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      - name: Attach to release
-        uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           fail_on_unmatched_files: true
