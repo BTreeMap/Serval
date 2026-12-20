@@ -41,7 +41,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::RngCore;
+use rand::Rng;
 use subtle::ConstantTimeEq;
 
 /// The exact character length of every Serval route id and content hash.
