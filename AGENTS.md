@@ -40,12 +40,13 @@ Ranked; earlier wins on conflict.
 
 ## 2. Data Plane serves only verified ids, never stale content
 
-- Order in `delivery::respond`, never reorder: `RouteId::parse` (length, charset), `signer.verify` (constant time), `If-None-Match` shortcut for content ids, worker's own reference (`cache.near`), shared cache `get`, on miss `get_or_load` on loader runtime, ETag compare, render. Failed parse or verify = `404`, same as unknown id. No cache or database work before verify.
+- Order in `delivery::respond`, never reorder: `RouteId::parse` (length, charset), `signer.verify` (constant time), `If-None-Match` shortcut for content ids, worker's own reference (`cache.near`), shared cache `get_or_load`, ETag compare, render. Failed parse or verify = `404`, same as unknown id. No cache or database work before verify.
 - Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh.
 - Both planes share one `DeliveryCache` handle in one process (`main.rs`). Split planes or run replicas = stale reads. Cross-process invalidation is out of scope.
-- Load that began before a write must not outlive it. `invalidate` advances id's write epoch, then evicts. Entry carries epoch at which its load began; `near`, `get` and `get_or_load` reject entry older than writes caller must observe. Entries enter moka only through `get_or_load`, and a worker's slots (`keep`) only from those two.
+- Load that began before a write must not outlive it. `invalidate` advances id's write epoch, then evicts. Entry carries epoch at which its load began; `near` and `get_or_load` reject entry older than writes caller must observe. Entries enter moka and a worker's slots (`keep`) only through `get_or_load`.
 - Every read of an entry checks epoch. No path may hand out entry on identity of id alone.
 - Cache holds hits only. Unknown id = `Err` from loader, so nothing negative is cached. Concurrent misses for one id share one load.
+- One moka lookup per request. moka counts every lookup, hit or miss, toward key's frequency; second lookup per miss makes cold keys look popular and raises miss rate under budget pressure.
 - Miss = one statement (`Repository::fetch_for_delivery`): `UNION ALL` of primary-key probe on `routes` and on `content_blocks`. At most one row.
 - Live route: `Cache-Control: no-cache`, ETag = keyed BLAKE3 over `target_hash ‖ raw query` when query fills a placeholder, else over `target_hash` alone (computed once, at load: same body, same tag). Content id: `public, max-age=31536000, immutable`, ETag = `"<id>"`. Every `200` carries strong ETag.
 - Cache bounded by bytes (`CACHE_BYTE_BUDGET`, moka weigher), never by entry count.
@@ -81,7 +82,7 @@ Ranked; earlier wins on conflict.
 - Work that depends on entry alone is done at load, not per request: placeholder positions (`Template::compile`, one forward pass, worst case O(N)), ETag of unrendered content.
 - Request with Q query bytes, K distinct keys, P placeholders costs O(Q log K + P): no scan, no copy of literal text. Query pair without `%` or `+` is borrowed, not decoded. Body = slices of content and of values; pieces beyond `MAX_PIECES` are joined into one buffer. Slices beat one joined buffer: measured.
 - Short copies and compares of known length go through arrays (`RouteId::as_bytes`, `Tag`, fixed text in `http::head`), so compiler does them in place. musl `memcpy`/`memcmp` are slow for short runs: call plus byte loop. Profile shows them = new short copy of unknown length crept in.
-- One worker thread per listener, each a single-threaded runtime (`spawn_workers`); connection stays on core that accepted it. Workers do no database I/O: miss loads on `DeliveryState::loader` runtime.
+- One worker thread per listener, each a single-threaded runtime (`spawn_workers`); connection stays on core that accepted it. Workers do no database I/O: on miss, worker runs `get_or_load`, and only fetch and `CachedSnippet::new` run on `DeliveryState::loader` runtime.
 - Read with `stream.read`, not `readable` plus `try_read`: second form costs extra `recv` per request.
 - Per connection, made once: one timer (re-armed when it fires early) and one `stop.changed()` future. Neither is rebuilt per request; a new `changed` takes a lock shared by all workers.
 - Miss = 1 round trip.

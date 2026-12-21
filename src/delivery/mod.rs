@@ -411,46 +411,44 @@ impl<'r> Reply<'r> {
 
 /// The cached entry for a verified id, loading it on a miss.
 async fn load(state: &DeliveryState, id: RouteId) -> Result<Arc<CachedSnippet>, Status> {
-    if let Some(hit) = state.cache.get(&id).await {
-        return Ok(hit);
-    }
     enum Failure {
         NotFound,
         Database(sqlx::Error),
+        Task(tokio::task::JoinError),
     }
-    let (cache, repo, signer) = (
-        state.cache.clone(),
-        state.repo.clone(),
-        state.signer.clone(),
-    );
+    // One cache lookup per request. moka counts every lookup toward a key's
+    // frequency, so a second one on each miss makes cold keys look popular
+    // and pushes warm ones out under memory pressure. The fetch and the work
+    // of building the entry run on the runtime that owns the database pool.
     let loaded = state
-        .loader
-        .spawn(async move {
-            cache
-                .get_or_load(&id, || async {
-                    match repo.fetch_for_delivery(&id).await {
-                        Ok(Some(record)) => Ok(CachedSnippet::new(record, &signer)),
-                        Ok(None) => Err(Failure::NotFound),
-                        Err(error) => Err(Failure::Database(error)),
-                    }
-                })
-                .await
+        .cache
+        .get_or_load(&id, || {
+            let (repo, signer) = (state.repo.clone(), state.signer.clone());
+            let fetch = state.loader.spawn(async move {
+                match repo.fetch_for_delivery(&id).await {
+                    Ok(Some(record)) => Ok(CachedSnippet::new(record, &signer)),
+                    Ok(None) => Err(Failure::NotFound),
+                    Err(error) => Err(Failure::Database(error)),
+                }
+            });
+            async move {
+                fetch
+                    .await
+                    .unwrap_or_else(|error| Err(Failure::Task(error)))
+            }
         })
         .await;
-    match loaded {
-        Ok(Ok(snippet)) => Ok(snippet),
-        Ok(Err(failure)) => match &*failure {
-            Failure::NotFound => Err(Status::NotFound),
-            Failure::Database(error) => {
-                tracing::error!(%error, "data plane delivery query failed");
-                Err(Status::Internal)
-            }
-        },
-        Err(error) => {
-            tracing::error!(%error, "data plane load task failed");
-            Err(Status::Internal)
+    loaded.map_err(|failure| match &*failure {
+        Failure::NotFound => Status::NotFound,
+        Failure::Database(error) => {
+            tracing::error!(%error, "data plane delivery query failed");
+            Status::Internal
         }
-    }
+        Failure::Task(error) => {
+            tracing::error!(%error, "data plane load task failed");
+            Status::Internal
+        }
+    })
 }
 
 async fn not_modified(
