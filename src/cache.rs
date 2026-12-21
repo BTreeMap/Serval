@@ -188,7 +188,7 @@ impl DeliveryCache {
     }
 
     /// Let this thread answer the next requests for `id` from `entry`, which
-    /// must come from [`Self::get`] or [`Self::get_or_load`]. All threads
+    /// must come from [`Self::get_or_load`]. All threads
     /// together keep at most an eighth of the byte budget this way; that
     /// matters only for entries the shared cache has since evicted.
     pub fn keep(&self, id: &RouteId, entry: &Arc<CachedSnippet>) {
@@ -259,8 +259,9 @@ impl DeliveryCache {
         }
     }
 
-    /// A current cached entry, without loading. Never touches the database.
-    pub async fn get(&self, id: &RouteId) -> Option<Arc<CachedSnippet>> {
+    /// A current cached entry, without loading.
+    #[cfg(test)]
+    async fn get(&self, id: &RouteId) -> Option<Arc<CachedSnippet>> {
         let entry = self.inner.get(id).await?;
         (entry.stamp == self.epoch(id).load(Ordering::Acquire)).then_some(entry)
     }
