@@ -270,7 +270,7 @@ async fn a_long_rendered_body_arrives_whole() {
     let value = "v".repeat(9000);
     // Pieces past the slice limit: short ones, values, and a literal too long
     // to join, in the middle and at the end.
-    let long = "L".repeat(2 * MAX_JOINED + 1);
+    let long = "L".repeat(STEP + 1);
     let part = |v: &str| {
         let short: String = (0..150).map(|i| format!("{i}={v};")).collect();
         format!("{short}{long}{v}{short}{v}{long}")
@@ -298,6 +298,23 @@ async fn a_long_rendered_body_arrives_whole() {
     }
 }
 
+#[tokio::test]
+async fn a_body_at_the_joining_limit_arrives_whole() {
+    let plane = Plane::start().await;
+    let value = "v".repeat(MAX_JOINED / 128);
+    let mut client = plane.connect().await;
+    // The pieces after the first `MAX_PIECES` fill the limit, then pass it.
+    for end in ["", "!"] {
+        let source = format!("{}{}{end}", "{{a}}".repeat(MAX_PIECES), "{{v}}".repeat(128));
+        let id = plane.route(&source, "text/plain").await;
+        client
+            .send(&format!("GET /{id}?a=x&v={value} HTTP/1.1\r\n\r\n"))
+            .await;
+        let expected = source.replace("{{a}}", "x").replace("{{v}}", &value);
+        assert!(client.read(false).await.body == expected, "body differs");
+    }
+}
+
 #[test]
 fn a_rendered_body_is_joined_in_bounded_steps() {
     let signer = IdSigner::new("delivery-test-secret-0123456789abcdef");
@@ -315,18 +332,18 @@ fn a_rendered_body_is_joined_in_bounded_steps() {
     let query = format!("v={value}");
     let values = snippet.template.resolve(&snippet.content, &query);
     let (mut cursor, mut body) = (Cursor::default(), Vec::new());
-    let mut joined = Vec::with_capacity(MAX_JOINED);
+    let mut joined = Vec::with_capacity(STEP);
     loop {
-        join_pieces(&snippet, &values, &mut cursor, &mut joined);
+        join_pieces(&snippet, &values, &mut cursor, &mut joined, STEP);
         if joined.is_empty() {
             break;
         }
-        assert!(joined.len() <= MAX_JOINED);
+        assert!(joined.len() <= STEP);
         body.extend_from_slice(&joined);
     }
     assert!(body == source.replace("{{v}}", &value).into_bytes());
-    assert!(body.len() > 4 * MAX_JOINED, "more than a few steps");
-    assert_eq!(joined.capacity(), MAX_JOINED);
+    assert!(body.len() > 4 * STEP, "more than a few steps");
+    assert_eq!(joined.capacity(), STEP);
 }
 
 #[tokio::test]

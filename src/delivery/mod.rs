@@ -41,9 +41,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Body pieces sent as separate slices; further pieces are joined first.
 const MAX_PIECES: usize = 64;
-/// Most bytes of joined pieces held at once for one response. Each write past
-/// the first wakes the reader once more, so smaller steps cost more CPU.
-const MAX_JOINED: usize = 512 * 1024;
+/// Joined pieces up to this many bytes go out in one write: splitting them
+/// would only wake the reader more often.
+const MAX_JOINED: usize = 1024 * 1024;
+/// Bytes joined for each write of a longer body. Reusing a small buffer costs
+/// less CPU than filling a large one, and one loopback TCP segment holds it.
+const STEP: usize = 60 * 1024;
 
 /// Accept connections on `listener` until `shutdown` resolves, then let open
 /// connections finish the request they are answering.
@@ -299,9 +302,10 @@ enum Body {
 /// slicing it are apart so that the slices can be made again, without the
 /// work, when the first write did not take everything.
 ///
-/// The first write takes the head, [`MAX_PIECES`] pieces and up to
-/// [`MAX_JOINED`] bytes of the pieces after them. A longer body follows in
-/// steps of that size, so what a response holds does not grow with its length.
+/// The first write takes the head, [`MAX_PIECES`] pieces and the pieces after
+/// them, joined, if they fit in [`MAX_JOINED`]. Otherwise it takes one
+/// [`STEP`] of them and the rest follows in such steps, so what a response
+/// holds does not grow with its length.
 struct Reply<'r> {
     head: &'r mut Vec<u8>,
     values: Values<'r>,
@@ -366,9 +370,10 @@ impl<'r> Reply<'r> {
                     .map(<[u8]>::len)
                     .sum();
                 if length > in_first_write {
-                    self.joined
-                        .reserve_exact((length - in_first_write).min(MAX_JOINED));
-                    join_pieces(snippet, &self.values, &mut rest, &mut self.joined);
+                    let more = length - in_first_write;
+                    let limit = if more <= MAX_JOINED { more } else { STEP };
+                    self.joined.reserve_exact(limit);
+                    join_pieces(snippet, &self.values, &mut rest, &mut self.joined, limit);
                     in_first_write += self.joined.len();
                     self.rest = (length > in_first_write).then_some(rest);
                 }
@@ -442,7 +447,7 @@ impl<'r> Reply<'r> {
             // A client that reads as fast as this writes never makes a write
             // wait, so give the worker's other connections their turn here.
             tokio::task::yield_now().await;
-            join_pieces(snippet, &self.values, &mut cursor, &mut self.joined);
+            join_pieces(snippet, &self.values, &mut cursor, &mut self.joined, STEP);
             let step = if self.joined.is_empty() {
                 // At the end, or at a piece too long to join.
                 match snippet
@@ -460,13 +465,14 @@ impl<'r> Reply<'r> {
     }
 }
 
-/// Fill `joined` with the pieces after `cursor`, up to [`MAX_JOINED`] bytes.
+/// Fill `joined` with the pieces after `cursor`, up to `limit` bytes.
 /// Stops before a piece that does not fit.
 fn join_pieces(
     snippet: &CachedSnippet,
     values: &Values<'_>,
     cursor: &mut Cursor,
     joined: &mut Vec<u8>,
+    limit: usize,
 ) {
     joined.clear();
     loop {
@@ -477,7 +483,7 @@ fn join_pieces(
         else {
             return;
         };
-        if joined.len() + piece.len() > MAX_JOINED {
+        if joined.len() + piece.len() > limit {
             *cursor = here;
             return;
         }
