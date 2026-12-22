@@ -20,6 +20,7 @@ use serval::api;
 use serval::auth::{AuthConfig, AuthService, OAuthSettings};
 use serval::cache::DeliveryCache;
 use serval::crypto::IdSigner;
+use serval::db::models::RouteId;
 use serval::db::{self, Repository};
 use serval::delivery;
 use serval::state::{ControlState, DeliveryState};
@@ -43,7 +44,13 @@ struct Harness {
     data_base: String,
     client: reqwest::Client,
     signer: IdSigner,
+    repo: Repository,
+    pool: sqlx::PgPool,
     _pg: ContainerAsync<Postgres>,
+}
+
+fn route(id: &str) -> RouteId {
+    RouteId::parse(id).expect("route id")
 }
 
 impl Harness {
@@ -64,7 +71,7 @@ impl Harness {
         let pool = db::connect(&database_url, 8)
             .await
             .expect("failed to connect and apply schema");
-        let repo = Repository::new(pool);
+        let repo = Repository::new(pool.clone());
 
         // The single shared cache is the crux of acceptance criterion #1.
         let cache = DeliveryCache::new(32 * 1024 * 1024);
@@ -84,7 +91,7 @@ impl Harness {
             data_plane_url: None,
         };
         let data_state = DeliveryState {
-            repo,
+            repo: repo.clone(),
             cache,
             signer: signer.clone(),
             loader: tokio::runtime::Handle::current(),
@@ -98,6 +105,8 @@ impl Harness {
             data_base,
             client: reqwest::Client::new(),
             signer,
+            repo,
+            pool,
             _pg: pg,
         }
     }
@@ -436,7 +445,7 @@ impl OAuthHarness {
         let pool = db::connect(&database_url, 8)
             .await
             .expect("failed to connect and apply schema");
-        let repo = Repository::new(pool);
+        let repo = Repository::new(pool.clone());
 
         let jwt_secret = b"acceptance-suite-oauth-shared-secret".to_vec();
         let kid = "acceptance-test-key".to_owned();
@@ -564,6 +573,40 @@ async fn cross_thread_invalidation() {
     // The very next read must reflect v2.
     let (body, _) = h.deliver(&id).await;
     assert_eq!(body, "version two", "cache was not evicted on update");
+}
+
+/// The client disconnects while PostgreSQL commits its edit. The edit is saved,
+/// so the Data Plane must serve it.
+#[tokio::test]
+async fn an_edit_whose_client_left_is_served() {
+    let h = Harness::start().await;
+    let created = h.create(json!({ "content": "version one" })).await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    h.deliver(&id).await;
+
+    for statement in [
+        "CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$",
+        "CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON pointer_history
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit()",
+    ] {
+        sqlx::query(statement).execute(&h.pool).await.unwrap();
+    }
+    let gone = h
+        .client
+        .patch(format!("{}/api/snippets/{id}", h.control_base))
+        .json(&json!({ "content": "version two" }))
+        .timeout(Duration::from_millis(300))
+        .send()
+        .await;
+    assert!(gone.is_err_and(|error| error.is_timeout()));
+
+    while h.repo.history_count(&route(&id)).await.unwrap() < 2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Eviction follows the commit.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.deliver(&id).await.0, "version two");
 }
 
 /// Acceptance criterion #2: known placeholders are substituted from the query
@@ -1558,6 +1601,43 @@ async fn update_requires_at_least_one_field() {
         reqwest::StatusCode::BAD_REQUEST,
         "an update with no fields must be rejected"
     );
+}
+
+/// An edit is saved whole or not at all: one bad field leaves the content, the
+/// ledger and what is delivered as they were.
+#[tokio::test]
+async fn an_edit_is_saved_whole_or_not_at_all() {
+    let h = Harness::start().await;
+    let created = h.create(json!({ "content": "v0" })).await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    h.deliver(&id).await;
+    let before = h.detail(&id).await;
+
+    for bad in [
+        json!({ "content": "v1", "title": "a".repeat(256) }),
+        json!({ "content": "v1", "description": "a".repeat(4097) }),
+        json!({ "content": "v1", "content_type": "bad\nvalue" }),
+    ] {
+        let path = format!("/api/snippets/{id}");
+        let status = h
+            .raw_status(reqwest::Method::PATCH, &path, Some(&bad))
+            .await;
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(h.detail(&id).await, before);
+        assert_eq!(h.deliver(&id).await.0, "v0");
+    }
+
+    let resp = h
+        .client
+        .patch(format!("{}/api/snippets/{id}", h.control_base))
+        .json(&json!({ "content": "v1", "title": "first edit" }))
+        .send()
+        .await
+        .expect("update request");
+    let edited: Value = resp.json().await.expect("update json");
+    assert_eq!(edited["title"], "first edit");
+    assert_eq!(h.repo.history_count(&route(&id)).await.unwrap(), 2);
+    assert_eq!(h.deliver(&id).await.0, "v1");
 }
 
 /// Metadata validation (overlong or illegal-header `content_type`; overlong

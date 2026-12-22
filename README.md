@@ -19,7 +19,7 @@ Many tools read their configuration from a URL. Serval gives every snippet an un
 You need Docker.
 
 ```bash
-export ID_SIGNING_SECRET="$(openssl rand -base64 48)"
+export SERVAL_SERVER_SECRET="$(openssl rand -base64 48)"
 docker compose --profile app up -d
 ```
 
@@ -74,16 +74,16 @@ Serval reads its settings from the environment, and from a `.env` file in the wo
 | Variable | Default | Meaning |
 |---|---|---|
 | `DATABASE_URL` | required | PostgreSQL 16 or later |
-| `ID_SIGNING_SECRET` | required | At least 32 characters. Every snippet URL depends on it |
+| `SERVAL_SERVER_SECRET` | required | At least 32 characters. Every snippet URL depends on it |
 | `AUTH_MODE` | `none` | `none`, `oauth` or `cloudflare`. See [Sign-in](#sign-in) |
 | `DATA_PLANE_PUBLIC_URL` | none | Public address of port 3000, such as `https://cdn.example.com`. The dashboard uses it for the links it copies |
-| `CONTROL_PLANE_ADDR` | `0.0.0.0:8080` | Where the dashboard and API listen |
-| `DATA_PLANE_ADDR` | `0.0.0.0:3000` | Where snippets are served |
+| `CONTROL_PLANE_ADDR` | `[::]:8080` | Where the dashboard and API listen. `[::]` is every interface, over IPv4 and IPv6; `127.0.0.1:8080` keeps them on this machine |
+| `DATA_PLANE_ADDR` | `[::]:3000` | Where snippets are served |
 | `DATABASE_MAX_CONNECTIONS` | `16` | Connections per pool. Serval opens two pools |
 | `CACHE_BYTE_BUDGET` | `33554432` | Memory for cached snippets, in bytes. Snippets served moments ago can keep up to an eighth more in use |
 | `RUST_LOG` | `info` | Log level |
 
-Choose `ID_SIGNING_SECRET` once and keep it. Changing it turns every existing URL into a 404, and Serval has no tool to re-sign them.
+Choose `SERVAL_SERVER_SECRET` once and keep it. Changing it turns every existing URL into a 404, and Serval has no tool to re-sign them.
 
 Without `DATA_PLANE_PUBLIC_URL`, the dashboard assumes snippets are served from port 3000 on its own host. Set it whenever the two ports are published under different names.
 
@@ -128,7 +128,7 @@ With Docker, run the same commands as `docker compose run --rm serval admin list
 Our goal is to answer a request for a snippet from memory, and never with content older than the last edit. The design has four parts.
 
 1. Content is stored once. Each version's text is saved under the BLAKE3 hash of its bytes. A snippet is a pointer to one of these blocks, and an edit saves a new block, moves the pointer and adds a line to the snippet's history. Blocks and history lines are never changed or removed.
-2. Ids are signed. An id is 64 characters: 32 bytes that name the snippet or the version, followed by a 16-byte keyed BLAKE3 tag made with `ID_SIGNING_SECRET`. Port 3000 checks the tag first. A request with a made-up id gets a 404 without a cache lookup or a database query.
+2. Ids are signed. An id is 64 characters: 32 bytes that name the snippet or the version, followed by a 16-byte keyed BLAKE3 tag made with `SERVAL_SERVER_SECRET`. Port 3000 checks the tag first. A request with a made-up id gets a 404 without a cache lookup or a database query.
 3. Reads come from an in-memory cache that has no expiry time. An entry leaves it only when the snippet is edited or when the cache is over its byte budget. The edit and the cache are in the same process, so the entry is gone before the edit returns.
 4. Caches in front of Serval stay correct too. A snippet URL is served with `Cache-Control: no-cache` and a strong `ETag`, so a CDN checks back on every request and usually gets a short 304. A version URL never changes, and is served as immutable for one year.
 
@@ -147,7 +147,7 @@ We assume that anyone who holds a snippet URL may read the snippet. Port 3000 ha
 
 ## Backups and upgrades
 
-Back up the database and keep `ID_SIGNING_SECRET` with it. A restored database is only useful with the secret it was written under.
+Back up the database and keep `SERVAL_SERVER_SECRET` with it. A restored database is only useful with the secret it was written under.
 
 To upgrade, pull the new image and restart. The server brings the database schema up to date when it starts.
 
@@ -161,7 +161,7 @@ Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/btreemap/se
 | `X.Y.Z`, `X.Y` | One release, such as `0.0.4` |
 | `latest` | The newest commit on `main` that passed the checks |
 
-The compose file uses `stable`. Set `SERVAL_IMAGE_TAG` to use another tag, or run `docker compose --profile build up --build` to build from your checkout. Each release also carries binaries for Linux, macOS and Windows. The Linux binaries are the ones in the images and run on any distribution.
+The compose file uses `stable`. Set `SERVAL_IMAGE_TAG` to use another tag, or run `docker compose --profile build up --build` to build from your checkout. Each release also carries the Linux binaries from the images, which run on any distribution.
 
 ## Contributing
 

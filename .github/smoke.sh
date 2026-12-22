@@ -14,7 +14,7 @@ docker run -d --name "$net-pg" --network "$net" \
 docker run -d --name "$net-app" --network "$net" -p 127.0.0.1:18080:8080 -p 127.0.0.1:13000:3000 \
   --restart on-failure --read-only --cap-drop ALL --security-opt no-new-privileges \
   -e DATABASE_URL="postgres://serval:serval@$net-pg:5432/serval" \
-  -e ID_SIGNING_SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+  -e SERVAL_SERVER_SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
   "$image" >/dev/null
 
 id="$(curl -fsS --noproxy '*' --retry 30 --retry-all-errors --retry-delay 1 \

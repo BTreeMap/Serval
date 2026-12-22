@@ -44,16 +44,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+libc = "0.2"
+pprof = { version = "0.15", default-features = false, features = ["flamegraph"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 testcontainers = "0.29"
 testcontainers-modules = { version = "0.16", features = ["postgres"] }
-
-# pprof does not build on Windows.
-[target.'cfg(unix)'.dev-dependencies]
-pprof = { version = "0.15", default-features = false, features = ["flamegraph"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = "0.2"
 
 [[bench]]
 name = "data_plane"

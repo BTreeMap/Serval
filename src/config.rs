@@ -4,10 +4,11 @@
 //! malformed or contradictory setting is a hard, fail-fast error — the process
 //! must never boot in a half-configured state.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use tokio::net::TcpSocket;
 
 use crate::auth::{AuthConfig, AuthMode, CloudflareSettings, OAuthSettings};
 
@@ -24,16 +25,15 @@ pub struct Config {
     /// best-effort guess from its own location.
     pub data_plane_url: Option<String>,
     pub cache_byte_budget: u64,
-    /// Deployment-wide secret salt for the route-id MAC. Keep it stable across
-    /// a deployment (rotating it invalidates every existing permalink/alias)
-    /// and never log it.
-    pub id_secret: String,
+    /// The keys for ids, ETags and page cursors are derived from it. Keep it
+    /// stable (another value invalidates every existing id) and never log it.
+    pub server_secret: String,
     pub auth: AuthConfig,
 }
 
-/// Minimum accepted length for `ID_SIGNING_SECRET`. A short secret undermines
+/// Minimum accepted length for `SERVAL_SERVER_SECRET`. A short secret undermines
 /// the MAC's unforgeability, so we refuse to boot below this bar.
-const MIN_ID_SECRET_LEN: usize = 32;
+const MIN_SECRET_LEN: usize = 32;
 
 impl Config {
     /// Load and validate configuration from environment variables, applying
@@ -47,8 +47,8 @@ impl Config {
 
         let database_max_connections = parse_or("DATABASE_MAX_CONNECTIONS", 16)?;
 
-        let control_plane_addr = parse_addr("CONTROL_PLANE_ADDR", "0.0.0.0:8080")?;
-        let data_plane_addr = parse_addr("DATA_PLANE_ADDR", "0.0.0.0:3000")?;
+        let control_plane_addr = listen_addr("CONTROL_PLANE_ADDR", 8080)?;
+        let data_plane_addr = listen_addr("DATA_PLANE_ADDR", 3000)?;
 
         let data_plane_url = env("DATA_PLANE_PUBLIC_URL")
             .map(|v| v.trim().trim_end_matches('/').to_owned())
@@ -56,7 +56,7 @@ impl Config {
 
         let cache_byte_budget = parse_or("CACHE_BYTE_BUDGET", 32 * 1024 * 1024)?;
 
-        let id_secret = load_id_secret()?;
+        let server_secret = load_server_secret()?;
 
         let auth = load_auth()?;
 
@@ -67,22 +67,22 @@ impl Config {
             data_plane_addr,
             data_plane_url,
             cache_byte_budget,
-            id_secret,
+            server_secret,
             auth,
         })
     }
 }
 
-/// Load the route-id signing secret, enforcing a minimum length so a weak salt
-/// cannot silently degrade the DoS mitigation.
-fn load_id_secret() -> Result<String> {
-    let secret = require("ID_SIGNING_SECRET").context(
-        "ID_SIGNING_SECRET is required: it keys the route-id MAC that shields \
-         the Data Plane from enumeration",
+/// Load the server secret, enforcing a minimum length so a weak one cannot
+/// silently degrade the DoS mitigation.
+fn load_server_secret() -> Result<String> {
+    let secret = require("SERVAL_SERVER_SECRET").context(
+        "SERVAL_SERVER_SECRET is required: every snippet URL is signed with a key \
+         derived from it",
     )?;
-    if secret.len() < MIN_ID_SECRET_LEN {
+    if secret.len() < MIN_SECRET_LEN {
         bail!(
-            "ID_SIGNING_SECRET must be at least {MIN_ID_SECRET_LEN} characters \
+            "SERVAL_SERVER_SECRET must be at least {MIN_SECRET_LEN} characters \
              (got {})",
             secret.len()
         );
@@ -171,10 +171,24 @@ where
 }
 
 /// Parse a socket address from an environment variable, or use `default`.
-fn parse_addr(key: &str, default: &str) -> Result<SocketAddr> {
-    let raw = env(key).unwrap_or_else(|| default.to_owned());
-    raw.parse()
-        .with_context(|| format!("invalid socket address for {key}: '{raw}'"))
+/// The address in `key`, else `port` on every interface.
+fn listen_addr(key: &str, port: u16) -> Result<SocketAddr> {
+    let addr = match env(key) {
+        Some(raw) => raw
+            .parse()
+            .with_context(|| format!("{key} is '{raw}'; write it like [::]:{port}"))?,
+        None => (Ipv6Addr::UNSPECIFIED, port).into(),
+    };
+    Ok(or_ipv4(addr))
+}
+
+/// `[::]` takes IPv4 connections too. A kernel without IPv6 cannot open such a
+/// socket, and there `0.0.0.0` is every interface.
+fn or_ipv4(addr: SocketAddr) -> SocketAddr {
+    if addr.ip() == Ipv6Addr::UNSPECIFIED && TcpSocket::new_v6().is_err() {
+        return (Ipv4Addr::UNSPECIFIED, addr.port()).into();
+    }
+    addr
 }
 
 #[cfg(test)]
@@ -189,8 +203,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_addr_default_is_valid() {
-        let addr = parse_addr("SERVAL_TEST_UNSET_ADDR", "0.0.0.0:8080").unwrap();
-        assert_eq!(addr.port(), 8080);
+    fn every_interface_takes_ipv4_with_or_without_ipv6() {
+        let addr = or_ipv4("[::]:0".parse().unwrap());
+        let listener = std::net::TcpListener::bind(addr).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_address_is_kept() {
+        for text in ["127.0.0.1:8080", "0.0.0.0:8080", "[::1]:8080"] {
+            let addr = text.parse().unwrap();
+            assert_eq!(or_ipv4(addr), addr);
+        }
     }
 }

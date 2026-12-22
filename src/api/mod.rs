@@ -2,6 +2,7 @@
 
 mod error;
 mod extract;
+mod finish;
 mod handlers;
 mod pagination;
 mod static_files;

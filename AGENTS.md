@@ -28,11 +28,12 @@ Ranked; earlier wins on conflict.
 - Schema change additive. New `NOT NULL` column needs default or backfill. Never drop or rename populated column or table without copy that keeps data.
 - `content_blocks` write-once: `INSERT ... ON CONFLICT DO NOTHING`. Never `UPDATE`, never `DELETE`.
 - `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. Each content `PATCH` and each restore appends one row, also when content is identical to current. Metadata change (`content_type`, `title`, `description`) appends no row.
+- `PATCH` checks every field first, then saves all in one statement (`Repository::update_route`): refused edit saves nothing.
 - Nothing deletes routes, blocks or history rows.
 - Every snippet = editable row in `routes`. No immutable snippet kind. Content id addresses one version; it is not a row in `routes`.
 - Persistent formats, change any and every issued URL dies:
   - id = base64url without padding of 48 bytes = 32-byte prefix ‖ 16-byte MAC; 64 characters.
-  - MAC = first 16 bytes of `blake3::keyed_hash(key, prefix)`; key = `blake3::derive_key("serval route-id mac v1", ID_SIGNING_SECRET)`.
+  - MAC = first 16 bytes of `blake3::keyed_hash(key, prefix)`; key = `blake3::derive_key("serval route-id mac v1", SERVAL_SERVER_SECRET)`.
   - Content id prefix = `blake3::hash(content)`; same value is `content_blocks.hash_id`. Depends on content bytes only, never on content type, file name or extension.
   - Route id prefix = 32 CSPRNG bytes.
 - Placeholder grammar `{{[a-zA-Z0-9_]+}}` is contract with stored templates. Key absent from query stays literal. Repeated query key: last value wins.
@@ -41,7 +42,7 @@ Ranked; earlier wins on conflict.
 ## 2. Data Plane serves only verified ids, never stale content
 
 - Order in `delivery::respond`, never reorder: `RouteId::parse` (length, charset), `signer.verify` (constant time), `If-None-Match` shortcut for content ids, worker's own reference (`cache.near`), shared cache `get_or_load`, ETag compare, render. Failed parse or verify = `404`, same as unknown id. No cache or database work before verify.
-- Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh.
+- Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh. `PATCH`, restore: evict after an error too, edit may be saved; run save and eviction inside `api::finish`, because Axum drops handler when client leaves.
 - Both planes share one `DeliveryCache` handle in one process (`main.rs`). Split planes or run replicas = stale reads. Cross-process invalidation is out of scope.
 - Load that began before a write must not outlive it. `invalidate` advances id's write epoch, then evicts. Entry carries epoch at which its load began; `near` and `get_or_load` reject entry older than writes caller must observe. Entries enter moka and a worker's slots (`keep`) only through `get_or_load`.
 - Every read of an entry checks epoch. No path may hand out entry on identity of id alone.
@@ -59,7 +60,7 @@ Ranked; earlier wins on conflict.
 - Data Plane pool pinned to `default_transaction_read_only = on` (`db::connect_read_only`). Schema never applied through it.
 - Every Data Plane response, errors included (`http::head` writes them): `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer`. Query values land in body unescaped; these headers keep any content type inert. Do not rewrite content types instead.
 - File name extension picks response MIME (`mime_guess`), else stored `content_type`. Never affects id.
-- Never log `DATABASE_URL` or `ID_SIGNING_SECRET`. `log_startup_config` logs every other setting.
+- Never log `DATABASE_URL` or `SERVAL_SERVER_SECRET`. `log_startup_config` logs every other setting.
 - Control Plane sends no CORS headers. Dashboard is same origin; `npm run dev` proxies `/api`. Cross-origin browser caller = design its authentication first, then CORS.
 - Workflows: top-level `permissions: {}`; job that runs dependency code (`npm ci`, cargo build) gets read-only token; job with write token runs no build code. `docker-publish.yml` never runs on pull requests. Caches saved only by trusted runs: rust-cache by pushes to `main`, Docker layer cache by `docker-publish.yml` (`main`, release tags).
 
@@ -81,14 +82,14 @@ Ranked; earlier wins on conflict.
 - Hit is answered from worker's own slots (`DeliveryCache::near`), inside one synchronous call that ends in `try_write_vectored`. No reference count, no moka access log. Every 64th hit of a slot goes through moka so it still sees use. All threads' slots together hold at most 1/8 of byte budget.
 - Work that depends on entry alone is done at load, not per request: placeholder positions (`Template::compile`, one forward pass, worst case O(N)), ETag of unrendered content.
 - Request with Q query bytes, K distinct keys, P placeholders costs O(Q log K + P): no scan, no copy of literal text. Query pair without `%` or `+` is borrowed, not decoded. Body length comes from keys (`Template::rendered_len`), not from walking pieces. Body = slices of content and of values; pieces beyond `MAX_PIECES` are joined. Slices beat one joined buffer: measured.
-- Memory of one response does not grow with its length. Pieces that fit in `MAX_JOINED` are joined and go out in one write; longer body goes out in `STEP` writes (`Reply::send_rest`), worker yields between them. Both sizes are measured: below 1 MB small steps cost more CPU (each write wakes reader), above it one big buffer costs about twice as much. Change either = measure 200 KB to 30 MB, over Docker bridge as well as loopback, several value lengths (step that spills into second loopback segment hides result), second copy of old binary as noise reference. Never build rendered body whole: 10 KB template times 15 KB value = 30 MB, 1 MB template = 3 GB.
+- Memory of one response does not grow with its length. Pieces that fit in `MAX_JOINED` are joined and go out in one write; longer body goes out in `STEP` writes (`Reply::send_rest`), worker yields between them. Both sizes are measured under BBR. Up to 1 MiB, small steps cost more CPU: each write wakes reader. Longer single write outgrows BBR window and waits for ACKs, which kernel handles only every 16 segments (about 1 MiB) while write runs; step ends write, so ACKs are handled. Keep `STEP` below 65,160 bytes, largest segment at MTU 1500: 64 KiB spills into second segment, up to twice the CPU. CUBIC and Reno keep larger window, so steps gain less there. Change either size = measure 200 KB to 30 MB under BBR and CUBIC, over loopback and Docker bridge, several value lengths, second copy of old binary as noise reference. Never build rendered body whole: 10 KB template times 15 KB value = 30 MB, 1 MB template = 3 GB.
 - Short copies and compares of known length go through arrays (`RouteId::as_bytes`, `Tag`, fixed text in `http::head`), so compiler does them in place. musl `memcpy`/`memcmp` are slow for short runs: call plus byte loop. Profile shows them = new short copy of unknown length crept in.
 - One worker thread per listener, each a single-threaded runtime (`spawn_workers`); connection stays on core that accepted it. Workers do no database I/O: on miss, worker runs `get_or_load`, and only fetch and `CachedSnippet::new` run on `DeliveryState::loader` runtime.
 - Read with `stream.read`, not `readable` plus `try_read`: second form costs extra `recv` per request.
 - Per connection, made once: one timer (re-armed when it fires early) and one `stop.changed()` future. Neither is rebuilt per request; a new `changed` takes a lock shared by all workers.
 - Miss = 1 round trip.
 - Global allocator = mimalloc, set in `lib.rs` for every target so tests and benches measure what ships. musl's own allocator takes one lock for all threads and cuts throughput by more than half. Bindings = Microsoft's own (`contrib/rust` in mimalloc repo), git dependency on release tag, no features: default build, not `secure`. Update = move tag.
-- Data Plane binds one `SO_REUSEPORT` socket per CPU on Unix, one listener elsewhere.
+- Data Plane binds one `SO_REUSEPORT` socket per CPU.
 - Measure with `cargo bench`: worker CPU per request by scenario, best of interleaved rounds, next to floor. Judge change by `over` and `ratio` columns; requests per second depend on client and neighbors. Kernel column = TCP stack, and on loopback over half of it is delivering response to client's socket. Reference, musl on shared 2.3 GHz Xeon, ratio to floor: forged id, `304`, 20 KiB static 1.05 to 1.3; 20 KiB with 8 placeholders 1.5.
 
 ## 6. Claims that matter are tested
@@ -105,14 +106,15 @@ Ranked; earlier wins on conflict.
 
 ## 7. Least code, least runtime
 
+- Runs on Linux only. No code, CI job or binary for another system.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Invalid states unrepresentable. Errors: `thiserror` types, `anyhow` at boundary, never swallowed. `ApiError::Internal` logs cause, returns opaque body.
 - Comments rare: only what code cannot say. No doc comments restating names.
 - Dependencies latest stable; no unused crate or feature. `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
 - Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`: change together. Node version in `Dockerfile` and `.github/actions/frontend/action.yml`: same.
-- `pprof` = dev-dependency for Unix only; release binary never links it.
+- `pprof` = dev-dependency; release binary never links it.
 - Image = `scratch` plus static musl `/serval` plus CA bundle, one layer, uid 65532; runs read-only with no capabilities. New runtime file only if binary cannot run without it. No glibc: it puts far more C in process than musl. arm64 binary is non-PIE (Rust aarch64 musl has no static-pie); accepted.
-- `Dockerfile` = only Linux build recipe. Image and Linux release binaries both come out of it (`build-binaries.yml` exports image root).
+- `Dockerfile` = only build recipe. Image and release binaries both come out of it (`build-binaries.yml` exports image root).
 
 ## Dashboard
 
@@ -136,7 +138,7 @@ cargo clippy --all-features --all-targets -- -D warnings
 cargo test                                                                 # unit
 cargo test --features integration -- --test-threads=1                      # unit and acceptance, needs Docker
 docker build -t serval:dev . && .github/smoke.sh serval:dev                # image as shipped
-cargo bench                                                                # Data Plane CPU per request, Linux
+cargo bench                                                                # Data Plane CPU per request
 cargo test --release --features integration --test performance_harness -- --ignored --nocapture
 RUSTFLAGS="-C force-frame-pointers=yes" cargo test --profile profiling --features integration,profiling \
   --test performance_harness representative_hot_path_flamegraphs -- --ignored --nocapture

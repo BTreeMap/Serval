@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::signal;
 use tokio::sync::watch;
 
@@ -80,7 +80,7 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
     let cache = DeliveryCache::new(config.cache_byte_budget);
     // One signer derived from the deployment secret: the Control Plane mints
     // signed ids, the Data Plane verifies them. Both must share the same key.
-    let signer = crypto::IdSigner::new(&config.id_secret);
+    let signer = crypto::IdSigner::new(&config.server_secret);
     let auth = std::sync::Arc::new(
         AuthService::new(config.auth)
             .await
@@ -151,73 +151,42 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
     Ok(())
 }
 
-/// Bind the Data Plane listeners, one per worker thread.
-///
-/// Where `SO_REUSEPORT` exists, bind one socket per CPU: the kernel spreads
-/// new connections over them, and each worker serves the connections it
-/// accepted. Elsewhere, bind one listener for one worker.
+/// Bind the Data Plane listeners, one per worker thread and CPU. The kernel
+/// spreads new connections over them, and each worker serves the connections
+/// it accepted.
 fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener>> {
-    #[cfg(all(
-        unix,
-        not(target_os = "solaris"),
-        not(target_os = "illumos"),
-        not(target_os = "cygwin")
-    ))]
-    {
-        use tokio::net::TcpSocket;
-        let n = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .max(1);
-        tracing::info!(
-            addr = %addr,
-            listeners = n,
-            "data plane: SO_REUSEPORT — binding {n} parallel accept queues"
-        );
-        let mut listeners = Vec::with_capacity(n);
-        for _ in 0..n {
-            let sock = match addr {
-                SocketAddr::V4(_) => TcpSocket::new_v4(),
-                SocketAddr::V6(_) => TcpSocket::new_v6(),
-            }
-            .context("create delivery socket")?;
-            sock.set_reuseport(true)
-                .context("SO_REUSEPORT on delivery socket")?;
-            sock.set_reuseaddr(true)
-                .context("SO_REUSEADDR on delivery socket")?;
-            sock.bind(addr)
-                .with_context(|| format!("bind delivery socket to {addr}"))?;
-            let listener = sock.listen(65535).context("listen on delivery socket")?;
-            // Detach from this runtime: the worker registers it with its own.
-            listeners.push(listener.into_std().context("detach delivery socket")?);
+    let n = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .max(1);
+    tracing::info!(
+        addr = %addr,
+        listeners = n,
+        "data plane: SO_REUSEPORT — binding {n} parallel accept queues"
+    );
+    let mut listeners = Vec::with_capacity(n);
+    for _ in 0..n {
+        let sock = match addr {
+            SocketAddr::V4(_) => TcpSocket::new_v4(),
+            SocketAddr::V6(_) => TcpSocket::new_v6(),
         }
-        Ok(listeners)
+        .context("create delivery socket")?;
+        sock.set_reuseport(true)
+            .context("SO_REUSEPORT on delivery socket")?;
+        sock.set_reuseaddr(true)
+            .context("SO_REUSEADDR on delivery socket")?;
+        sock.bind(addr)
+            .with_context(|| format!("bind delivery socket to {addr}"))?;
+        let listener = sock.listen(65535).context("listen on delivery socket")?;
+        // Detach from this runtime: the worker registers it with its own.
+        listeners.push(listener.into_std().context("detach delivery socket")?);
     }
-    // Fallback for platforms without SO_REUSEPORT (Windows, Solaris, …).
-    #[cfg(not(all(
-        unix,
-        not(target_os = "solaris"),
-        not(target_os = "illumos"),
-        not(target_os = "cygwin")
-    )))]
-    {
-        tracing::warn!(
-            addr = %addr,
-            "data plane: SO_REUSEPORT unavailable on this platform — \
-             using a single listener (reduced throughput at high concurrency)"
-        );
-        let std_listener = std::net::TcpListener::bind(addr)
-            .with_context(|| format!("failed to bind data plane on {addr}"))?;
-        std_listener
-            .set_nonblocking(true)
-            .context("failed to set delivery socket to nonblocking")?;
-        Ok(vec![std_listener])
-    }
+    Ok(listeners)
 }
 
 /// Log all non-secret configuration fields before any are consumed.
 ///
-/// Secrets (`DATABASE_URL`, `ID_SIGNING_SECRET`) are deliberately omitted.
+/// Secrets (`DATABASE_URL`, `SERVAL_SERVER_SECRET`) are deliberately omitted.
 /// Every setting that has a non-obvious default, or that silently degrades
 /// security when left at its default, is logged at `WARN` level; everything
 /// else is `INFO`.
@@ -312,7 +281,7 @@ fn init_tracing() {
     fmt().with_env_filter(filter).init();
 }
 
-/// Resolve once either Ctrl-C or (on Unix) SIGTERM is received.
+/// Resolve once either Ctrl-C or SIGTERM is received.
 async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()
@@ -320,16 +289,12 @@ async fn shutdown_signal() {
             .expect("failed to install Ctrl-C handler");
     };
 
-    #[cfg(unix)]
     let terminate = async {
         signal::unix::signal(signal::unix::SignalKind::terminate())
             .expect("failed to install SIGTERM handler")
             .recv()
             .await;
     };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
 
     tokio::select! {
         _ = ctrl_c => {},

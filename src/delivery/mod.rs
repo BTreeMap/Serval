@@ -42,10 +42,13 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Body pieces sent as separate slices; further pieces are joined first.
 const MAX_PIECES: usize = 64;
 /// Joined pieces up to this many bytes go out in one write: splitting them
-/// would only wake the reader more often.
+/// would only wake the reader more often. A longer write can outgrow the
+/// congestion window and then waits for ACKs, which the kernel handles only
+/// once every 16 segments, about 1 MiB, while a write runs.
 const MAX_JOINED: usize = 1024 * 1024;
-/// Bytes joined for each write of a longer body. Reusing a small buffer costs
-/// less CPU than filling a large one, and one loopback TCP segment holds it.
+/// Bytes joined for each write of a longer body. The kernel handles waiting
+/// ACKs when a write ends. Just under 64 KiB, so that each step fits in one TCP
+/// segment.
 const STEP: usize = 60 * 1024;
 
 /// Accept connections on `listener` until `shutdown` resolves, then let open

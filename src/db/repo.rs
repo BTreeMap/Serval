@@ -1,7 +1,7 @@
 //! The content-addressed storage repository.
 //!
-//! Every write that touches more than one table runs inside a single
-//! transaction so the blob, the route pointer, and the history ledger can never
+//! Every write that touches more than one table is one statement or one
+//! transaction, so the blob, the route pointer, and the history ledger can never
 //! drift out of sync. The repository upholds the system's hard invariants:
 //!
 //! * `content_blocks` is write-once (`ON CONFLICT DO NOTHING`); blocks are never
@@ -36,6 +36,16 @@ pub struct RouteMetadataPatch<'a> {
     pub content_type: Option<&'a str>,
     pub title: Option<Option<&'a str>>,
     pub description: Option<Option<&'a str>>,
+}
+
+/// Binds as `$2` to `$7`. Each field has a "set this field" flag, so that
+/// "clear to NULL" and "leave unchanged" stay apart in one query shape.
+macro_rules! set_metadata {
+    () => {
+        "content_type = CASE WHEN $2 THEN $3::varchar ELSE content_type END,
+         title = CASE WHEN $4 THEN $5::varchar ELSE title END,
+         description = CASE WHEN $6 THEN $7::text ELSE description END"
+    };
 }
 
 /// CAS repository over a shared PostgreSQL pool.
@@ -106,85 +116,54 @@ impl Repository {
         Ok(true)
     }
 
-    /// Repoint an existing mutable route at new content, appending one row to
-    /// the history ledger. Returns `Ok(false)` if the route does not exist.
+    /// Apply an edit in one statement, so all of it is saved or none. New
+    /// content appends one row to the history ledger; metadata alone does not.
+    /// Returns `None` if the route does not exist.
     ///
-    /// `hash` is the caller-computed content id (`signer.content_id(content)`);
-    /// the repository stays key-free and never derives ids itself.
+    /// The caller computes the content id (`signer.content_id(content)`); the
+    /// repository stays key-free and never derives ids itself.
     pub async fn update_route(
         &self,
         id: &RouteId,
-        hash: &ContentHash,
-        content: &str,
-        editor_id: &str,
-    ) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-
-        sqlx::query(
-            "INSERT INTO content_blocks (hash_id, content) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        )
-        .bind(hash.as_str())
-        .bind(content)
-        .execute(&mut *tx)
-        .await?;
-
-        let history_id = sqlx::query_scalar::<_, i64>(
-            r"
-            WITH updated_route AS (
-                UPDATE routes
-                SET target_hash = $2
-                WHERE id = $1
-                RETURNING id
-            )
-            INSERT INTO pointer_history (route_id, target_hash, editor_id)
-            SELECT id, $2, $3
-            FROM updated_route
-            RETURNING id
-            ",
-        )
-        .bind(id.as_str())
-        .bind(hash.as_str())
-        .bind(editor_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        if history_id.is_none() {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-
-        tx.commit().await?;
-        Ok(true)
-    }
-
-    /// Update only route presentation metadata without touching the content
-    /// pointer or history ledger. Each field has an explicit "set this field"
-    /// boolean so nullable annotations can distinguish "clear to NULL" from
-    /// "leave unchanged" in one stable query shape.
-    pub async fn update_route_metadata(
-        &self,
-        id: &RouteId,
+        content: Option<(&ContentHash, &str)>,
         patch: RouteMetadataPatch<'_>,
+        editor_id: &str,
     ) -> Result<Option<RouteAnnotations>, sqlx::Error> {
-        let row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-            r"
-            UPDATE routes
-            SET content_type = CASE WHEN $2 THEN $3::varchar ELSE content_type END,
-                title = CASE WHEN $4 THEN $5::varchar ELSE title END,
-                description = CASE WHEN $6 THEN $7::text ELSE description END
-            WHERE id = $1
-            RETURNING content_type, title, description
-            ",
-        )
-        .bind(id.as_str())
-        .bind(patch.content_type.is_some())
-        .bind(patch.content_type)
-        .bind(patch.title.is_some())
-        .bind(patch.title.flatten())
-        .bind(patch.description.is_some())
-        .bind(patch.description.flatten())
-        .fetch_optional(&self.pool)
-        .await?;
+        const METADATA: &str = concat!(
+            "UPDATE routes SET ",
+            set_metadata!(),
+            " WHERE id = $1 RETURNING content_type, title, description"
+        );
+        const CONTENT: &str = concat!(
+            "WITH block AS (
+                INSERT INTO content_blocks (hash_id, content)
+                SELECT $8::varchar, $9::text FROM routes WHERE id = $1
+                ON CONFLICT DO NOTHING
+            ), edited AS (
+                UPDATE routes SET target_hash = $8, ",
+            set_metadata!(),
+            " WHERE id = $1 RETURNING id, content_type, title, description
+            ), version AS (
+                INSERT INTO pointer_history (route_id, target_hash, editor_id)
+                SELECT id, $8, $10 FROM edited
+            )
+            SELECT content_type, title, description FROM edited"
+        );
+
+        let sql = if content.is_some() { CONTENT } else { METADATA };
+        let query = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(sql)
+            .bind(id.as_str())
+            .bind(patch.content_type.is_some())
+            .bind(patch.content_type)
+            .bind(patch.title.is_some())
+            .bind(patch.title.flatten())
+            .bind(patch.description.is_some())
+            .bind(patch.description.flatten());
+        let query = match content {
+            Some((hash, text)) => query.bind(hash.as_str()).bind(text).bind(editor_id),
+            None => query,
+        };
+        let row = query.fetch_optional(&self.pool).await?;
 
         Ok(
             row.map(|(content_type, title, description)| RouteAnnotations {

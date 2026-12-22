@@ -9,7 +9,7 @@
 //
 // So: assert the suite still exists, then hand off to the real runner. `node
 // --test` is invoked with no arguments deliberately, so there is no shell glob
-// for a Windows or macOS runner to expand differently.
+// to expand.
 //
 // This file must NOT be named to match Node's own discovery patterns
 // (`test.mjs`, `*.test.mjs`, `*-test.mjs`, `test-*.mjs`, or anything under a

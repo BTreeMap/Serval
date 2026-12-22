@@ -11,8 +11,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Linux binaries come out of the Dockerfile, so a release asset is the same
-  # static binary the image runs. macOS and Windows build with cargo.
+  # Binaries come out of the Dockerfile, so a release asset is the same static
+  # binary the image runs.
   build:
     name: ${{ matrix.asset }}
     runs-on: ${{ matrix.os }}
@@ -28,48 +28,23 @@ jobs:
           - os: ubuntu-24.04-arm
             asset: serval-linux-arm64
             image_scope: serval-image-linux-arm64
-          - os: macos-26
-            asset: serval-macos-arm64
-            bin: serval
-          - os: macos-26-intel
-            asset: serval-macos-amd64
-            bin: serval
-          - os: windows-latest
-            asset: serval-windows-amd64.exe
-            bin: serval.exe
 
     steps:
       - uses: actions/checkout@v7
 
-      - if: matrix.image_scope
-        uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build with the Dockerfile
-        if: matrix.image_scope
         uses: docker/build-push-action@v7
         with:
           context: .
           outputs: type=local,dest=out
           cache-from: type=gha,scope=${{ matrix.image_scope }}
 
-      - if: matrix.bin
-        uses: ./.github/actions/frontend
-
-      - name: Build with cargo
-        if: matrix.bin
-        run: cargo build --release --locked
-        env:
-          SERVAL_SKIP_FRONTEND_BUILD: "1"
-
       - name: Stage binary
-        shell: bash
         run: |
           mkdir -p dist
-          if [ -n "${{ matrix.bin }}" ]; then
-            cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
-          else
-            cp out/serval "dist/${{ matrix.asset }}"
-          fi
+          cp out/serval "dist/${{ matrix.asset }}"
 
       - uses: actions/upload-artifact@v7
         with:
