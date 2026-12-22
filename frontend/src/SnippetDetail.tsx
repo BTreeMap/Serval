@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, deliveryUrl, type SnippetDetail as Detail, type UpdateRequest } from "./api";
 import {
@@ -13,6 +13,7 @@ import {
   Textarea,
 } from "./ui";
 import { COMMON_CONTENT_TYPES } from "./content-types";
+import { TemplateAdvice } from "./TemplateAdvice";
 import { loadPrefetched, prefetchKey, useHoverPrefetch } from "./prefetch";
 import { VersionHistory } from "./VersionHistory";
 import { foldRemote } from "./lib/remote-data";
@@ -132,6 +133,7 @@ const IDLE: Submission = Object.freeze({ tag: "idle" as const });
 /** An inline editor that repoints a snippet at new content. */
 function Editor({ id, onUpdated }: { id: string; onUpdated: () => void }) {
   const [content, setContent] = useState("");
+  const adviceId = useId();
   const [submission, setSubmission] = useState<Submission>(IDLE);
 
   const busy = submission.tag === "submitting";
@@ -166,12 +168,14 @@ function Editor({ id, onUpdated }: { id: string; onUpdated: () => void }) {
           placeholder="New template content…"
           rows={6}
           aria-label="New version content"
+          aria-describedby={adviceId}
         />
         {submission.tag === "failed" && <Banner tone="error">{submission.message}</Banner>}
         <Button type="submit" loading={busy} disabled={!canSubmit}>
           {busy ? "Publishing…" : "Publish update"}
         </Button>
       </form>
+      <TemplateAdvice id={adviceId} text={content} />
     </Card>
   );
 }

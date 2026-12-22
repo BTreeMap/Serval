@@ -214,6 +214,31 @@ mod tests {
         render_query(source, &query)
     }
 
+    /// The dashboard counts placeholders by itself. One file holds both to the
+    /// same grammar.
+    #[test]
+    fn reads_placeholders_as_the_dashboard_does() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            text: String,
+            most_repeats: usize,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../frontend/src/lib/placeholder-cases.json"))
+                .unwrap();
+        assert!(!cases.is_empty());
+        for Case { text, most_repeats } in cases {
+            let template = Template::compile(&text);
+            let mut repeats = vec![0; template.keys.len()];
+            for placeholder in &template.placeholders {
+                repeats[placeholder.key as usize] += 1;
+            }
+            let most = repeats.into_iter().max().unwrap_or(0);
+            assert_eq!(most, most_repeats, "{text:?}");
+        }
+    }
+
     #[test]
     fn substitutes_known_keys() {
         assert_eq!(render("port={{port}}", &[("port", "8080")]).0, "port=8080");

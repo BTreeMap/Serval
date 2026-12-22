@@ -1,24 +1,37 @@
 import { AlertTriangle, CircleCheck, Info, LoaderCircle } from "./icons";
 
-type Tone = "error" | "success" | "info";
+type Tone = "error" | "success" | "info" | "advice";
 
-const toneStyles: Record<Tone, { wrap: string; icon: React.ComponentType<{ className?: string }> }> = {
+/** `role` decides whether a screen reader speaks the banner unasked. `advice`
+ *  stays up and changes while the user types, so it is a plain `note`: whoever
+ *  shows one announces it once, separately. */
+const toneStyles: Record<
+    Tone,
+    { wrap: string; icon: React.ComponentType<{ className?: string }>; role: "alert" | "status" | "note" }
+> = {
     error: {
         wrap: "border-clay/30 bg-clay/10 text-clay",
         icon: AlertTriangle,
+        role: "alert",
     },
     success: {
         wrap: "border-success/30 bg-success/10 text-success",
         icon: CircleCheck,
+        role: "status",
     },
     info: {
         wrap: "border-wisteria/30 bg-wisteria/10 text-wisteria-deep",
         icon: Info,
+        role: "status",
+    },
+    advice: {
+        wrap: "border-ochre/30 bg-ochre/10 text-ochre",
+        icon: Info,
+        role: "note",
     },
 };
 
-/** An inline feedback banner for errors, successes and notices. Replaces the
- *  former bespoke error/success blocks with one tone-driven component. */
+/** An inline feedback banner for errors, successes, notices and advice. */
 export function Banner({
     tone = "info",
     children,
@@ -26,10 +39,10 @@ export function Banner({
     tone?: Tone;
     children: React.ReactNode;
 }) {
-    const { wrap, icon: Icon } = toneStyles[tone];
+    const { wrap, icon: Icon, role } = toneStyles[tone];
     return (
         <div
-            role={tone === "error" ? "alert" : "status"}
+            role={role}
             className={`flex items-start gap-3 rounded-lg border px-4 py-3 text-sm ${wrap}`}
         >
             <Icon className="mt-0.5 h-4 w-4 shrink-0" />

@@ -34,6 +34,8 @@
        both tuned to stay legible on either canvas. */
     --color-clay: var(--theme-clay);
     --color-success: var(--theme-success);
+    /* Muted ochre for advice the reader may set aside. */
+    --color-ochre: var(--theme-ochre);
 
     /* Elevation — soft, diffuse shadows tuned per theme. */
     --shadow-card: var(--theme-shadow-card);
@@ -54,6 +56,7 @@
     --theme-ink-faint: #8a98a1;
     --theme-clay: #b87d7d;
     --theme-success: #4f8a52;
+    --theme-ochre: #7d6128;
 
     --theme-shadow-card: 0 1px 2px rgb(51 64 73 / 0.05);
     --theme-shadow-pop: 0 8px 24px -8px rgb(51 64 73 / 0.18);
@@ -76,6 +79,7 @@
         --theme-ink-faint: #75828c;
         --theme-clay: #d29a9a;
         --theme-success: #8fcf92;
+        --theme-ochre: #d9b877;
 
         --theme-shadow-card: 0 1px 2px rgb(0 0 0 / 0.4);
         --theme-shadow-pop: 0 8px 24px -8px rgb(0 0 0 / 0.6);
