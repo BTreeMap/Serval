@@ -361,22 +361,6 @@ pub async fn update_snippet(
         ));
     }
 
-    // Repoint at new content first, appending one history row for the version.
-    if let Some(content) = req.content.as_deref() {
-        let updated = state
-            .repo
-            .update_route(
-                &id,
-                &ContentHash::from_signed(state.signer.content_id(content)),
-                content,
-                &caller.user_id,
-            )
-            .await?;
-        if !updated {
-            return Err(ApiError::NotFound);
-        }
-    }
-
     let content_type_patch = req
         .content_type
         .map(|requested| normalize_content_type(Some(requested)))
@@ -390,25 +374,24 @@ pub async fn update_snippet(
         .map(|raw| normalize_annotation(Some(raw), "description", MAX_DESCRIPTION_LEN))
         .transpose()?;
 
-    // Presentation metadata is not a content version, so changing any subset
-    // of fields records no history entry and is handled by one UPDATE.
-    let annotations =
-        if content_type_patch.is_some() || title_patch.is_some() || description_patch.is_some() {
-            state
-                .repo
-                .update_route_metadata(
-                    &id,
-                    RouteMetadataPatch {
-                        content_type: content_type_patch.as_deref(),
-                        title: title_patch.as_ref().map(|v| v.as_deref()),
-                        description: description_patch.as_ref().map(|v| v.as_deref()),
-                    },
-                )
-                .await?
-                .ok_or(ApiError::NotFound)?
-        } else {
-            meta.annotations
-        };
+    let hash = req
+        .content
+        .as_deref()
+        .map(|content| ContentHash::from_signed(state.signer.content_id(content)));
+    let annotations = state
+        .repo
+        .update_route(
+            &id,
+            hash.as_ref().zip(req.content.as_deref()),
+            RouteMetadataPatch {
+                content_type: content_type_patch.as_deref(),
+                title: title_patch.as_ref().map(|v| v.as_deref()),
+                description: description_patch.as_ref().map(|v| v.as_deref()),
+            },
+            &caller.user_id,
+        )
+        .await?
+        .ok_or(ApiError::NotFound)?;
 
     // Cross-thread invalidation: the next Data Plane GET must see new content.
     state.cache.invalidate(&id).await;

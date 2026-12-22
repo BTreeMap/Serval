@@ -28,6 +28,7 @@ Ranked; earlier wins on conflict.
 - Schema change additive. New `NOT NULL` column needs default or backfill. Never drop or rename populated column or table without copy that keeps data.
 - `content_blocks` write-once: `INSERT ... ON CONFLICT DO NOTHING`. Never `UPDATE`, never `DELETE`.
 - `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. Each content `PATCH` and each restore appends one row, also when content is identical to current. Metadata change (`content_type`, `title`, `description`) appends no row.
+- `PATCH` checks every field first, then saves all in one statement (`Repository::update_route`): refused edit saves nothing.
 - Nothing deletes routes, blocks or history rows.
 - Every snippet = editable row in `routes`. No immutable snippet kind. Content id addresses one version; it is not a row in `routes`.
 - Persistent formats, change any and every issued URL dies:

@@ -20,6 +20,7 @@ use serval::api;
 use serval::auth::{AuthConfig, AuthService, OAuthSettings};
 use serval::cache::DeliveryCache;
 use serval::crypto::IdSigner;
+use serval::db::models::RouteId;
 use serval::db::{self, Repository};
 use serval::delivery;
 use serval::state::{ControlState, DeliveryState};
@@ -43,7 +44,12 @@ struct Harness {
     data_base: String,
     client: reqwest::Client,
     signer: IdSigner,
+    repo: Repository,
     _pg: ContainerAsync<Postgres>,
+}
+
+fn route(id: &str) -> RouteId {
+    RouteId::parse(id).expect("route id")
 }
 
 impl Harness {
@@ -84,7 +90,7 @@ impl Harness {
             data_plane_url: None,
         };
         let data_state = DeliveryState {
-            repo,
+            repo: repo.clone(),
             cache,
             signer: signer.clone(),
             loader: tokio::runtime::Handle::current(),
@@ -98,6 +104,7 @@ impl Harness {
             data_base,
             client: reqwest::Client::new(),
             signer,
+            repo,
             _pg: pg,
         }
     }
@@ -1558,6 +1565,43 @@ async fn update_requires_at_least_one_field() {
         reqwest::StatusCode::BAD_REQUEST,
         "an update with no fields must be rejected"
     );
+}
+
+/// An edit is saved whole or not at all: one bad field leaves the content, the
+/// ledger and what is delivered as they were.
+#[tokio::test]
+async fn an_edit_is_saved_whole_or_not_at_all() {
+    let h = Harness::start().await;
+    let created = h.create(json!({ "content": "v0" })).await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    h.deliver(&id).await;
+    let before = h.detail(&id).await;
+
+    for bad in [
+        json!({ "content": "v1", "title": "a".repeat(256) }),
+        json!({ "content": "v1", "description": "a".repeat(4097) }),
+        json!({ "content": "v1", "content_type": "bad\nvalue" }),
+    ] {
+        let path = format!("/api/snippets/{id}");
+        let status = h
+            .raw_status(reqwest::Method::PATCH, &path, Some(&bad))
+            .await;
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(h.detail(&id).await, before);
+        assert_eq!(h.deliver(&id).await.0, "v0");
+    }
+
+    let resp = h
+        .client
+        .patch(format!("{}/api/snippets/{id}", h.control_base))
+        .json(&json!({ "content": "v1", "title": "first edit" }))
+        .send()
+        .await
+        .expect("update request");
+    let edited: Value = resp.json().await.expect("update json");
+    assert_eq!(edited["title"], "first edit");
+    assert_eq!(h.repo.history_count(&route(&id)).await.unwrap(), 2);
+    assert_eq!(h.deliver(&id).await.0, "v1");
 }
 
 /// Metadata validation (overlong or illegal-header `content_type`; overlong
