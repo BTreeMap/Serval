@@ -353,23 +353,25 @@ impl<'r> Reply<'r> {
         let (mut length, mut in_first_write) = (content.len(), content.len());
         if rendered {
             self.values = snippet.template.resolve(content, ask.query);
-            let mut cursor = Cursor::default();
-            let next = |cursor: &mut Cursor| {
-                let piece = snippet.template.next_piece(content, &self.values, cursor);
-                piece.map(<[u8]>::len)
-            };
-            in_first_write = (0..MAX_PIECES).map_while(|_| next(&mut cursor)).sum();
-            let mut rest = cursor;
-            length = in_first_write;
-            while let Some(more) = next(&mut cursor) {
-                length += more;
-            }
-            if length > in_first_write && !ask.request.head_only {
-                self.joined
-                    .reserve_exact((length - in_first_write).min(MAX_JOINED));
-                join_pieces(snippet, &self.values, &mut rest, &mut self.joined);
-                in_first_write += self.joined.len();
-                self.rest = (length > in_first_write).then_some(rest);
+            length = snippet.template.rendered_len(content, &self.values);
+            in_first_write = length;
+            if snippet.template.max_pieces() > MAX_PIECES && !ask.request.head_only {
+                let mut rest = Cursor::default();
+                in_first_write = (0..MAX_PIECES)
+                    .map_while(|_| {
+                        snippet
+                            .template
+                            .next_piece(content, &self.values, &mut rest)
+                    })
+                    .map(<[u8]>::len)
+                    .sum();
+                if length > in_first_write {
+                    self.joined
+                        .reserve_exact((length - in_first_write).min(MAX_JOINED));
+                    join_pieces(snippet, &self.values, &mut rest, &mut self.joined);
+                    in_first_write += self.joined.len();
+                    self.rest = (length > in_first_write).then_some(rest);
+                }
             }
         }
 
