@@ -42,7 +42,7 @@ Ranked; earlier wins on conflict.
 ## 2. Data Plane serves only verified ids, never stale content
 
 - Order in `delivery::respond`, never reorder: `RouteId::parse` (length, charset), `signer.verify` (constant time), `If-None-Match` shortcut for content ids, worker's own reference (`cache.near`), shared cache `get_or_load`, ETag compare, render. Failed parse or verify = `404`, same as unknown id. No cache or database work before verify.
-- Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh.
+- Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh. `PATCH`, restore: evict after an error too, edit may be saved; run save and eviction inside `api::finish`, because Axum drops handler when client leaves.
 - Both planes share one `DeliveryCache` handle in one process (`main.rs`). Split planes or run replicas = stale reads. Cross-process invalidation is out of scope.
 - Load that began before a write must not outlive it. `invalidate` advances id's write epoch, then evicts. Entry carries epoch at which its load began; `near` and `get_or_load` reject entry older than writes caller must observe. Entries enter moka and a worker's slots (`keep`) only through `get_or_load`.
 - Every read of an entry checks epoch. No path may hand out entry on identity of id alone.

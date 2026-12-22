@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::ApiError;
 use super::extract::Caller;
+use super::finish::finish;
 use super::pagination::{HistoryCursor, PageLimit, SnippetsCursor, take_page};
 use crate::crypto::IdSigner;
 use crate::db::models::{ContentHash, HistoryEntry, RouteAnnotations, RouteId};
@@ -374,27 +375,31 @@ pub async fn update_snippet(
         .map(|raw| normalize_annotation(Some(raw), "description", MAX_DESCRIPTION_LEN))
         .transpose()?;
 
-    let hash = req
-        .content
-        .as_deref()
-        .map(|content| ContentHash::from_signed(state.signer.content_id(content)));
-    let annotations = state
-        .repo
-        .update_route(
-            &id,
-            hash.as_ref().zip(req.content.as_deref()),
-            RouteMetadataPatch {
-                content_type: content_type_patch.as_deref(),
-                title: title_patch.as_ref().map(|v| v.as_deref()),
-                description: description_patch.as_ref().map(|v| v.as_deref()),
-            },
-            &caller.user_id,
-        )
-        .await?
-        .ok_or(ApiError::NotFound)?;
-
-    // Cross-thread invalidation: the next Data Plane GET must see new content.
-    state.cache.invalidate(&id).await;
+    let content = req.content;
+    let annotations = finish(async move {
+        let hash = content
+            .as_deref()
+            .map(|content| ContentHash::from_signed(state.signer.content_id(content)));
+        let edited = state
+            .repo
+            .update_route(
+                &id,
+                hash.as_ref().zip(content.as_deref()),
+                RouteMetadataPatch {
+                    content_type: content_type_patch.as_deref(),
+                    title: title_patch.as_ref().map(|v| v.as_deref()),
+                    description: description_patch.as_ref().map(|v| v.as_deref()),
+                },
+                &caller.user_id,
+            )
+            .await;
+        // Cross-thread invalidation: the next Data Plane GET must see new
+        // content. An error can come after the edit was saved.
+        state.cache.invalidate(&id).await;
+        edited
+    })
+    .await?
+    .ok_or(ApiError::NotFound)?;
 
     Ok(Json(SnippetResponse {
         id: id.into_inner(),
@@ -585,18 +590,21 @@ pub async fn restore_snippet(
 
     authorize_write(&caller, meta.owner_id.as_deref())?;
 
-    let restored = state
-        .repo
-        .restore_version(&id, &hash, &caller.user_id)
-        .await?;
+    let restored = finish(async move {
+        let restored = state
+            .repo
+            .restore_version(&id, &hash, &caller.user_id)
+            .await;
+        // As for an edit.
+        state.cache.invalidate(&id).await;
+        restored
+    })
+    .await?;
     if !restored {
         return Err(ApiError::BadRequest(
             "target_hash is not a version of this snippet".to_owned(),
         ));
     }
-
-    // Cross-thread invalidation: the next Data Plane GET must see new content.
-    state.cache.invalidate(&id).await;
 
     Ok(Json(SnippetResponse {
         id: id.into_inner(),

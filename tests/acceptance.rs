@@ -45,6 +45,7 @@ struct Harness {
     client: reqwest::Client,
     signer: IdSigner,
     repo: Repository,
+    pool: sqlx::PgPool,
     _pg: ContainerAsync<Postgres>,
 }
 
@@ -70,7 +71,7 @@ impl Harness {
         let pool = db::connect(&database_url, 8)
             .await
             .expect("failed to connect and apply schema");
-        let repo = Repository::new(pool);
+        let repo = Repository::new(pool.clone());
 
         // The single shared cache is the crux of acceptance criterion #1.
         let cache = DeliveryCache::new(32 * 1024 * 1024);
@@ -105,6 +106,7 @@ impl Harness {
             client: reqwest::Client::new(),
             signer,
             repo,
+            pool,
             _pg: pg,
         }
     }
@@ -443,7 +445,7 @@ impl OAuthHarness {
         let pool = db::connect(&database_url, 8)
             .await
             .expect("failed to connect and apply schema");
-        let repo = Repository::new(pool);
+        let repo = Repository::new(pool.clone());
 
         let jwt_secret = b"acceptance-suite-oauth-shared-secret".to_vec();
         let kid = "acceptance-test-key".to_owned();
@@ -571,6 +573,40 @@ async fn cross_thread_invalidation() {
     // The very next read must reflect v2.
     let (body, _) = h.deliver(&id).await;
     assert_eq!(body, "version two", "cache was not evicted on update");
+}
+
+/// The client disconnects while PostgreSQL commits its edit. The edit is saved,
+/// so the Data Plane must serve it.
+#[tokio::test]
+async fn an_edit_whose_client_left_is_served() {
+    let h = Harness::start().await;
+    let created = h.create(json!({ "content": "version one" })).await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    h.deliver(&id).await;
+
+    for statement in [
+        "CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$",
+        "CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON pointer_history
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit()",
+    ] {
+        sqlx::query(statement).execute(&h.pool).await.unwrap();
+    }
+    let gone = h
+        .client
+        .patch(format!("{}/api/snippets/{id}", h.control_base))
+        .json(&json!({ "content": "version two" }))
+        .timeout(Duration::from_millis(300))
+        .send()
+        .await;
+    assert!(gone.is_err_and(|error| error.is_timeout()));
+
+    while h.repo.history_count(&route(&id)).await.unwrap() < 2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Eviction follows the commit.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.deliver(&id).await.0, "version two");
 }
 
 /// Acceptance criterion #2: known placeholders are substituted from the query
