@@ -77,8 +77,8 @@ Serval reads its settings from the environment, and from a `.env` file in the wo
 | `ID_SIGNING_SECRET` | required | At least 32 characters. Every snippet URL depends on it |
 | `AUTH_MODE` | `none` | `none`, `oauth` or `cloudflare`. See [Sign-in](#sign-in) |
 | `DATA_PLANE_PUBLIC_URL` | none | Public address of port 3000, such as `https://cdn.example.com`. The dashboard uses it for the links it copies |
-| `CONTROL_PLANE_ADDR` | `0.0.0.0:8080` | Where the dashboard and API listen |
-| `DATA_PLANE_ADDR` | `0.0.0.0:3000` | Where snippets are served |
+| `CONTROL_PLANE_ADDR` | `[::]:8080` | Where the dashboard and API listen. `[::]` is every interface, over IPv4 and IPv6; `127.0.0.1:8080` keeps them on this machine |
+| `DATA_PLANE_ADDR` | `[::]:3000` | Where snippets are served |
 | `DATABASE_MAX_CONNECTIONS` | `16` | Connections per pool. Serval opens two pools |
 | `CACHE_BYTE_BUDGET` | `33554432` | Memory for cached snippets, in bytes. Snippets served moments ago can keep up to an eighth more in use |
 | `RUST_LOG` | `info` | Log level |
