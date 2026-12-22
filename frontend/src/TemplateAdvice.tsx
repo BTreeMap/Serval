@@ -16,7 +16,7 @@ export function TemplateAdvice({ id, text }: { id: string; text: string }) {
       {/* Always mounted, and free of the numbers, so it speaks once per key
           and not on every keystroke. */}
       <p role="status" className="sr-only">
-        {cost && `Advice: the placeholder ${cost.key.slice(0, 40)} is repeated many times.`}
+        {cost && `Note below the form: the placeholder ${cost.key.slice(0, 40)} is repeated many times.`}
       </p>
       {cost && (
         <div id={id} className="mt-4">
@@ -26,8 +26,9 @@ export function TemplateAdvice({ id, text }: { id: string; text: string }) {
               <span className="shrink-0">appears {formatCount(cost.count)} times</span>
             </p>
             <p className="mt-1 text-ink-soft">
-              A long value in the link is copied into every one, so a single response could
-              reach {formatLargeSize(cost.largestResponse)}. You can keep it as it is.
+              Each one is filled with the value from the link. A link can hold about 16 KB, so one
+              response could reach {formatLargeSize(cost.largestResponse)}. That is fine if you
+              expect it.
             </p>
           </Banner>
         </div>

@@ -28,7 +28,7 @@ export function OAuthCallback() {
     const paramError = providerError
         ? (searchParams.get("error_description") || providerError)
         : !code || !state
-          ? "Missing OAuth callback parameters."
+          ? "The identity provider sent back an incomplete answer. Please sign in again."
           : null;
 
     useEffect(() => {
@@ -47,7 +47,7 @@ export function OAuthCallback() {
                     setExchangeError(
                         cause instanceof Error
                             ? cause.message
-                            : "Failed to complete OAuth sign-in.",
+                            : "The sign-in did not finish. Please try again.",
                     );
                 }
             },

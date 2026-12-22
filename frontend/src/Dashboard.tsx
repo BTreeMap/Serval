@@ -96,7 +96,7 @@ export function Dashboard() {
           <EmptyState
             icon={Icons.FileText}
             title="No snippets yet"
-            description="Create your first snippet above to get a shareable delivery link."
+            description="Create one above and you get a link to share."
           />
         ) : (
           <>
@@ -269,8 +269,8 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
     <Card>
       <h2 className="text-lg font-semibold">Create a snippet</h2>
       <p className="mt-1 text-sm text-ink-soft">
-        Templates support <code className="text-wisteria-deep">{"{{variable}}"}</code>{" "}
-        placeholders, substituted from the delivery URL query string.
+        Write <code className="text-wisteria-deep">{"{{name}}"}</code> where a value should go.
+        Adding <code className="text-wisteria-deep">?name=Ada</code> to the link fills it in.
       </p>
       <form onSubmit={(e) => void submit(e)} className="mt-4 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
@@ -321,7 +321,7 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
       {created && createdUrl && (
         <div className="mt-4">
           <Banner tone="success">
-            <p className="font-medium">Created successfully.</p>
+            <p className="font-medium">Snippet created. This is its link:</p>
             <div className="mt-2 flex items-center gap-2">
               <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink">
                 {createdUrl}

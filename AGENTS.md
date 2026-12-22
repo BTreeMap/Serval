@@ -125,6 +125,7 @@ Ranked; earlier wins on conflict.
 - Only `ApiError` message reaches user (`messageOf`).
 - `TemplateAdvice` = advice, not validation: key repeated 64 times or more gets notice, submit unchanged. Server accepts any template. Notice sits after form so no control moves; numbers stay out of live region.
 - `lib/template-cost.ts` repeats two server facts: placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`). `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there. It scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
+- Visible text: plain words, name who does what, give number with its condition. Say `link`, not delivery URL. Error says what failed, then what to do next. No em or en dash, no `(s)` plural.
 - No client-side tracking.
 
 ## Commands

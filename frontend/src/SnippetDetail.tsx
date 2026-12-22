@@ -20,6 +20,7 @@ import { foldRemote } from "./lib/remote-data";
 import { useRemoteQuery } from "./lib/useRemoteQuery";
 import { useInlineEdit } from "./lib/useInlineEdit";
 import { messageOf } from "./lib/errors";
+import { formatCount } from "./lib/format";
 
 /** Detail view for one snippet: metadata, an editor, and the append-only
  *  version ledger with per-version preview and restore. */
@@ -102,7 +103,10 @@ function SnippetDetailView({
           <span aria-hidden>·</span>
           <ContentTypeEditor id={detail.id} value={detail.content_type} onUpdated={onUpdated} />
           <span aria-hidden>·</span>
-          <span>{detail.history_count} version(s)</span>
+          <span>
+            {formatCount(detail.history_count)}{" "}
+            {detail.history_count === 1 ? "version" : "versions"}
+          </span>
         </div>
 
         <div className="flex items-center gap-2">
