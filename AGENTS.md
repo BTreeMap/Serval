@@ -80,7 +80,8 @@ Ranked; earlier wins on conflict.
 - Cached snippet without placeholder to fill: one `recv`, one `writev`, no heap allocation, no write to memory another core reads. Body goes out as slice of cached content, never copied.
 - Hit is answered from worker's own slots (`DeliveryCache::near`), inside one synchronous call that ends in `try_write_vectored`. No reference count, no moka access log. Every 64th hit of a slot goes through moka so it still sees use. All threads' slots together hold at most 1/8 of byte budget.
 - Work that depends on entry alone is done at load, not per request: placeholder positions (`Template::compile`, one forward pass, worst case O(N)), ETag of unrendered content.
-- Request with Q query bytes, K distinct keys, P placeholders costs O(Q log K + P): no scan, no copy of literal text. Query pair without `%` or `+` is borrowed, not decoded. Body = slices of content and of values; pieces beyond `MAX_PIECES` are joined into one buffer. Slices beat one joined buffer: measured.
+- Request with Q query bytes, K distinct keys, P placeholders costs O(Q log K + P): no scan, no copy of literal text. Query pair without `%` or `+` is borrowed, not decoded. Body = slices of content and of values; pieces beyond `MAX_PIECES` are joined. Slices beat one joined buffer: measured.
+- Memory of one response does not grow with its length: at most `MAX_JOINED` bytes are joined at a time, longer body goes out in steps (`Reply::send_rest`), worker yields between steps. Never build rendered body whole: 10 KB template times 15 KB value = 30 MB, 1 MB template = 3 GB.
 - Short copies and compares of known length go through arrays (`RouteId::as_bytes`, `Tag`, fixed text in `http::head`), so compiler does them in place. musl `memcpy`/`memcmp` are slow for short runs: call plus byte loop. Profile shows them = new short copy of unknown length crept in.
 - One worker thread per listener, each a single-threaded runtime (`spawn_workers`); connection stays on core that accepted it. Workers do no database I/O: on miss, worker runs `get_or_load`, and only fetch and `CachedSnippet::new` run on `DeliveryState::loader` runtime.
 - Read with `stream.read`, not `readable` plus `try_read`: second form costs extra `recv` per request.
@@ -122,6 +123,8 @@ Ranked; earlier wins on conflict.
 - Cursor is black box: store, send back, never parse. After create, update or restore: `refresh()` from first page, never patch loaded pages. Revalidation never answered from prefetch cache (`isRevalidation`).
 - `version_number` and `is_current` come from server, never from array position.
 - Only `ApiError` message reaches user (`messageOf`).
+- `TemplateAdvice` = advice, not validation: key repeated 64 times or more gets notice, submit unchanged. Server accepts any template. Notice sits after form so no control moves; numbers stay out of live region.
+- `lib/template-cost.ts` repeats two server facts: placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`). `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there. It scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
 - No client-side tracking.
 
 ## Commands
@@ -151,7 +154,7 @@ cd frontend && npm ci && npm run verify                                    # lin
 | `src/db/` | Pools, schema, models, `Repository` queries |
 | `src/cache.rs` | `DeliveryCache` |
 | `src/delivery/` | Data Plane: accept loop, workers, request handling; `http.rs` = wire format |
-| `src/renderer.rs` | `Template`: placeholder compile, resolve, render |
+| `src/renderer.rs` | `Template`: placeholder compile, resolve, output piece by piece |
 | `src/api/` | Control Plane: routes, handlers, `Caller`, cursors, embedded assets |
 | `src/auth/` | Auth modes, token validation, key set cache |
 | `tests/`, `benches/` | Acceptance suite, performance harness, CPU-per-request benchmark |
