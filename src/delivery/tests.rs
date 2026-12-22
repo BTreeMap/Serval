@@ -301,7 +301,7 @@ async fn a_long_rendered_body_arrives_whole() {
 #[test]
 fn a_rendered_body_is_joined_in_bounded_steps() {
     let signer = IdSigner::new("delivery-test-secret-0123456789abcdef");
-    let source = format!("{}{}", "{{v}}".repeat(400), "ab{{v}}".repeat(400));
+    let source = format!("{}{}", "{{v}}".repeat(80), "ab{{v}}".repeat(80));
     let snippet = CachedSnippet::new(
         DeliveryRecord {
             content: source.clone(),
@@ -314,7 +314,8 @@ fn a_rendered_body_is_joined_in_bounded_steps() {
     let value = "x".repeat(15_000);
     let query = format!("v={value}");
     let values = snippet.template.resolve(&snippet.content, &query);
-    let (mut cursor, mut joined, mut body) = (Cursor::default(), Vec::new(), Vec::new());
+    let (mut cursor, mut body) = (Cursor::default(), Vec::new());
+    let mut joined = Vec::with_capacity(MAX_JOINED);
     loop {
         join_pieces(&snippet, &values, &mut cursor, &mut joined);
         if joined.is_empty() {
@@ -324,7 +325,8 @@ fn a_rendered_body_is_joined_in_bounded_steps() {
         body.extend_from_slice(&joined);
     }
     assert!(body == source.replace("{{v}}", &value).into_bytes());
-    assert!(joined.capacity() <= 2 * MAX_JOINED);
+    assert!(body.len() > 4 * MAX_JOINED, "more than a few steps");
+    assert_eq!(joined.capacity(), MAX_JOINED);
 }
 
 #[tokio::test]

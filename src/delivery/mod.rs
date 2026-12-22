@@ -41,8 +41,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Body pieces sent as separate slices; further pieces are joined first.
 const MAX_PIECES: usize = 64;
-/// Most bytes of joined pieces held at once for one response.
-const MAX_JOINED: usize = 64 * 1024;
+/// Most bytes of joined pieces held at once for one response. Each write past
+/// the first wakes the reader once more, so smaller steps cost more CPU.
+const MAX_JOINED: usize = 512 * 1024;
 
 /// Accept connections on `listener` until `shutdown` resolves, then let open
 /// connections finish the request they are answering.
@@ -357,16 +358,18 @@ impl<'r> Reply<'r> {
                 let piece = snippet.template.next_piece(content, &self.values, cursor);
                 piece.map(<[u8]>::len)
             };
-            length = (0..MAX_PIECES).map_while(|_| next(&mut cursor)).sum();
-            join_pieces(snippet, &self.values, &mut cursor, &mut self.joined);
-            length += self.joined.len();
-            in_first_write = length;
-            let rest = cursor;
+            in_first_write = (0..MAX_PIECES).map_while(|_| next(&mut cursor)).sum();
+            let mut rest = cursor;
+            length = in_first_write;
             while let Some(more) = next(&mut cursor) {
                 length += more;
             }
             if length > in_first_write && !ask.request.head_only {
-                self.rest = Some(rest);
+                self.joined
+                    .reserve_exact((length - in_first_write).min(MAX_JOINED));
+                join_pieces(snippet, &self.values, &mut rest, &mut self.joined);
+                in_first_write += self.joined.len();
+                self.rest = (length > in_first_write).then_some(rest);
             }
         }
 
