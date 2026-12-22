@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   api,
@@ -21,6 +21,7 @@ import {
   Textarea,
 } from "./ui";
 import { COMMON_CONTENT_TYPES, DEFAULT_CONTENT_TYPE } from "./content-types";
+import { TemplateAdvice } from "./TemplateAdvice";
 import { loadPrefetched, prefetchKey, useHoverPrefetch } from "./prefetch";
 import { messageOfRemote, valueOf } from "./lib/remote-data";
 import { useRemoteQuery } from "./lib/useRemoteQuery";
@@ -95,7 +96,7 @@ export function Dashboard() {
           <EmptyState
             icon={Icons.FileText}
             title="No snippets yet"
-            description="Create your first snippet above to get a shareable delivery link."
+            description="Create one above and you get a link to share."
           />
         ) : (
           <>
@@ -237,6 +238,7 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [submission, setSubmission] = useState<Submission>(IDLE);
   const [created, setCreated] = useState<SnippetResponse | null>(null);
+  const adviceId = useId();
 
   const busy = submission.tag === "submitting";
   // Single source of truth for submittability: the handler guard and the
@@ -267,8 +269,8 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
     <Card>
       <h2 className="text-lg font-semibold">Create a snippet</h2>
       <p className="mt-1 text-sm text-ink-soft">
-        Templates support <code className="text-wisteria-deep">{"{{variable}}"}</code>{" "}
-        placeholders, substituted from the delivery URL query string.
+        Write <code className="text-wisteria-deep">{"{{name}}"}</code> where a value should go.
+        Adding <code className="text-wisteria-deep">?name=Ada</code> to the link fills it in.
       </p>
       <form onSubmit={(e) => void submit(e)} className="mt-4 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
@@ -293,6 +295,7 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
           placeholder="Hello {{name}} on port {{port}}"
           rows={6}
           aria-label="Snippet content"
+          aria-describedby={adviceId}
         />
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
           <Combobox
@@ -313,11 +316,12 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
         </div>
         {submission.tag === "failed" && <Banner tone="error">{submission.message}</Banner>}
       </form>
+      <TemplateAdvice id={adviceId} text={draft.content} />
 
       {created && createdUrl && (
         <div className="mt-4">
           <Banner tone="success">
-            <p className="font-medium">Created successfully.</p>
+            <p className="font-medium">Snippet created. This is its link:</p>
             <div className="mt-2 flex items-center gap-2">
               <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink">
                 {createdUrl}

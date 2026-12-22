@@ -1,0 +1,20 @@
+[
+    {"text": "", "mostRepeats": 0},
+    {"text": "plain text, no braces", "mostRepeats": 0},
+    {"text": "port={{port}}", "mostRepeats": 1},
+    {"text": "{{x}}{{x}}-{{y}}", "mostRepeats": 2},
+    {"text": "{{A_9}} {{A_9}} {{a_9}}", "mostRepeats": 2},
+    {"text": "{{ not-a-key }} {{ x }} {{x }}", "mostRepeats": 0},
+    {"text": "{{}} {{{}}} {}", "mostRepeats": 0},
+    {"text": "{{{x}}} {{{{x}}}}", "mostRepeats": 2},
+    {"text": "{{a{{b}}{{b}}", "mostRepeats": 2},
+    {"text": "{{a}{{a}}", "mostRepeats": 1},
+    {"text": "{{a}}}{{a}}", "mostRepeats": 2},
+    {"text": "{{x}} {{x", "mostRepeats": 1},
+    {"text": "{{x}} {{x}", "mostRepeats": 1},
+    {"text": "{{x}} {", "mostRepeats": 1},
+    {"text": "{{x}} {{", "mostRepeats": 1},
+    {"text": "{{café}} {{名}} {{名}}", "mostRepeats": 0},
+    {"text": "配置 {{host}} 端口 {{host}} 😀{{host}}", "mostRepeats": 3},
+    {"text": "{{a\nb}}{{a-b}}{{a.b}}", "mostRepeats": 0}
+]

@@ -6,7 +6,7 @@
 //! A template is compiled once, when its snippet enters the cache. Rendering
 //! then never scans or copies literal text: with `Q` query bytes, `K` distinct
 //! keys and `P` placeholders it costs `O(Q log K + P)` and yields slices of the
-//! source and of the decoded values.
+//! source and of the decoded values. Its length alone costs `O(K)`.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -25,19 +25,37 @@ struct Placeholder {
     key: u32,
 }
 
+/// One distinct key of a template.
+#[derive(Debug)]
+struct Key {
+    /// Byte range of the key text in the source.
+    name: Range<u32>,
+    /// How many placeholders name it.
+    repeats: u32,
+}
+
 /// The placeholders of one source text. Offsets refer to that text, so a
 /// template must only be used with the source it was compiled from.
 #[derive(Debug, Default)]
 pub struct Template {
     placeholders: Box<[Placeholder]>,
-    /// Distinct keys as ranges into the source, sorted by key text.
-    keys: Box<[Range<u32>]>,
+    /// Distinct keys, sorted by key text.
+    keys: Box<[Key]>,
 }
 
 /// One decoded value per distinct key of a template, `None` where the query
 /// does not name the key.
 #[derive(Default)]
 pub struct Values<'q>(Vec<Option<Cow<'q, str>>>);
+
+/// A place in the rendered output. Copy it to come back to that place.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cursor {
+    /// The placeholder to look at next.
+    placeholder: usize,
+    /// How far the source is consumed.
+    source: usize,
+}
 
 #[inline]
 fn is_key_byte(byte: u8) -> bool {
@@ -76,22 +94,27 @@ impl Template {
         }
 
         let text = |range: &Range<u32>| &source[range.start as usize..range.end as usize];
-        let mut keys: Vec<Range<u32>> = Vec::new();
+        let mut keys: Vec<Key> = Vec::new();
         let mut first_seen: HashMap<&str, u32> = HashMap::new();
         let mut key_of: Vec<u32> = Vec::with_capacity(found.len());
         for (_, key) in &found {
             let index = *first_seen.entry(text(key)).or_insert_with(|| {
-                keys.push(key.clone());
+                keys.push(Key {
+                    name: key.clone(),
+                    repeats: 0,
+                });
                 keys.len() as u32 - 1
             });
+            keys[index as usize].repeats += 1;
             key_of.push(index);
         }
         let mut order: Vec<u32> = (0..keys.len() as u32).collect();
-        order.sort_unstable_by_key(|&i| text(&keys[i as usize]));
+        order.sort_unstable_by_key(|&i| text(&keys[i as usize].name));
         let mut rank = vec![0u32; keys.len()];
         for (position, &original) in order.iter().enumerate() {
             rank[original as usize] = position as u32;
         }
+        keys.sort_unstable_by_key(|key| text(&key.name));
 
         Self {
             placeholders: found
@@ -102,7 +125,7 @@ impl Template {
                     key: rank[key as usize],
                 })
                 .collect(),
-            keys: order.iter().map(|&i| keys[i as usize].clone()).collect(),
+            keys: keys.into_boxed_slice(),
         }
     }
 
@@ -137,8 +160,8 @@ impl Template {
                     let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
                     (Cow::Borrowed(key), Cow::Borrowed(value))
                 };
-                let found = self.keys.binary_search_by(|range| {
-                    source[range.start as usize..range.end as usize].cmp(&*key)
+                let found = self.keys.binary_search_by(|Key { name, .. }| {
+                    source[name.start as usize..name.end as usize].cmp(&*key)
                 });
                 if let Ok(index) = found {
                     values[index] = Some(value);
@@ -148,33 +171,59 @@ impl Template {
         Values(values)
     }
 
-    /// Emit the rendered output piece by piece, in order: literal spans of
-    /// `source` and supplied values. Empty pieces are skipped. With no value
-    /// supplied this emits `source` whole, once.
-    pub fn render<'a>(
+    /// Length of the rendered output, from the keys alone: each supplied value
+    /// takes the place of every `{{key}}` that names it.
+    #[must_use]
+    pub fn rendered_len(&self, source: &str, values: &Values<'_>) -> usize {
+        let (mut added, mut removed) = (0, 0);
+        for (key, value) in self.keys.iter().zip(&values.0) {
+            if let Some(value) = value {
+                let repeats = key.repeats as usize;
+                added += repeats * value.len();
+                removed += repeats * (key.name.len() + "{{}}".len());
+            }
+        }
+        source.len() + added - removed
+    }
+
+    /// The most pieces the output can have: a value per placeholder and the
+    /// literal spans around them.
+    #[must_use]
+    pub fn max_pieces(&self) -> usize {
+        2 * self.placeholders.len() + 1
+    }
+
+    /// The next piece of the rendered output after `cursor`: a literal span of
+    /// `source` or a supplied value, never empty. `None` at the end. With no
+    /// value supplied the only piece is `source` whole.
+    #[inline]
+    pub fn next_piece<'a>(
         &self,
         source: &'a str,
         values: &'a Values<'_>,
-        mut emit: impl FnMut(&'a [u8]),
-    ) {
+        cursor: &mut Cursor,
+    ) -> Option<&'a [u8]> {
         let bytes = source.as_bytes();
-        let mut copied_until = 0;
-        for placeholder in &self.placeholders {
+        while let Some(placeholder) = self.placeholders.get(cursor.placeholder) {
             let Some(value) = &values.0[placeholder.key as usize] else {
+                cursor.placeholder += 1;
                 continue;
             };
-            let literal = &bytes[copied_until..placeholder.span.start as usize];
-            if !literal.is_empty() {
-                emit(literal);
+            let start = placeholder.span.start as usize;
+            if cursor.source < start {
+                let literal = &bytes[cursor.source..start];
+                cursor.source = start;
+                return Some(literal);
             }
+            cursor.source = placeholder.span.end as usize;
+            cursor.placeholder += 1;
             if !value.is_empty() {
-                emit(value.as_bytes());
+                return Some(value.as_bytes());
             }
-            copied_until = placeholder.span.end as usize;
         }
-        if copied_until < bytes.len() {
-            emit(&bytes[copied_until..]);
-        }
+        let rest = &bytes[cursor.source..];
+        cursor.source = bytes.len();
+        (!rest.is_empty()).then_some(rest)
     }
 }
 
@@ -187,10 +236,13 @@ mod tests {
     fn render_query(source: &str, query: &str) -> (String, bool) {
         let template = Template::compile(source);
         let values = template.resolve(source, query);
-        let mut pieces: Vec<&[u8]> = Vec::new();
-        template.render(source, &values, |piece| pieces.push(piece));
+        let mut cursor = Cursor::default();
+        let pieces: Vec<&[u8]> =
+            std::iter::from_fn(|| template.next_piece(source, &values, &mut cursor)).collect();
         let untouched = pieces.len() <= 1 && pieces.iter().all(|p| p.len() == source.len());
         let out = String::from_utf8(pieces.concat()).unwrap();
+        assert_eq!(template.rendered_len(source, &values), out.len());
+        assert!(pieces.len() <= template.max_pieces());
         (out, untouched)
     }
 
@@ -199,6 +251,27 @@ mod tests {
             .extend_pairs(pairs)
             .finish();
         render_query(source, &query)
+    }
+
+    /// The dashboard counts placeholders by itself. One file holds both to the
+    /// same grammar.
+    #[test]
+    fn reads_placeholders_as_the_dashboard_does() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            text: String,
+            most_repeats: usize,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../frontend/src/lib/placeholder-cases.json"))
+                .unwrap();
+        assert!(!cases.is_empty());
+        for Case { text, most_repeats } in cases {
+            let template = Template::compile(&text);
+            let most = template.keys.iter().map(|key| key.repeats).max();
+            assert_eq!(most.unwrap_or(0) as usize, most_repeats, "{text:?}");
+        }
     }
 
     #[test]

@@ -24,12 +24,11 @@ function CloudflareSignIn() {
             <Card className="w-full max-w-md">
                 <h1 className="text-xl font-semibold">Sign in to Serval</h1>
                 <p className="mt-1 text-sm text-ink-soft">
-                    This deployment is protected by Cloudflare Access. Your identity is
-                    verified automatically at the edge — there is no token to enter.
+                    Cloudflare Access signs you in here, so there is nothing to type.
                 </p>
                 <p className="mt-3 text-sm text-ink-soft">
-                    If you are seeing this, your Access session is missing or has expired.
-                    Reload to complete the Cloudflare sign-in.
+                    If you see this page, your Access session is missing or has expired. Reload
+                    to sign in again.
                 </p>
                 <Button onClick={() => window.location.reload()} type="button" className="mt-6 w-full">
                     Reload
@@ -53,7 +52,7 @@ function OAuthSignIn() {
             await startOAuthLogin();
         } catch (cause) {
             setBusy(false);
-            setError(cause instanceof Error ? cause.message : "Failed to start OAuth sign-in.");
+            setError(cause instanceof Error ? cause.message : "The sign-in did not start. Please try again.");
         }
     };
 
@@ -62,7 +61,7 @@ function OAuthSignIn() {
             <Card className="w-full max-w-md">
                 <h1 className="text-xl font-semibold">Sign in to Serval</h1>
                 <p className="mt-1 text-sm text-ink-soft">
-                    Continue with your identity provider to sign in securely.
+                    Your identity provider handles the sign-in.
                 </p>
                 <form onSubmit={(e) => void submit(e)} className="mt-6 space-y-4">
                     {error && <Banner tone="error">{error}</Banner>}

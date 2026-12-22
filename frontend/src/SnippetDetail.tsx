@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, deliveryUrl, type SnippetDetail as Detail, type UpdateRequest } from "./api";
 import {
@@ -13,12 +13,14 @@ import {
   Textarea,
 } from "./ui";
 import { COMMON_CONTENT_TYPES } from "./content-types";
+import { TemplateAdvice } from "./TemplateAdvice";
 import { loadPrefetched, prefetchKey, useHoverPrefetch } from "./prefetch";
 import { VersionHistory } from "./VersionHistory";
 import { foldRemote } from "./lib/remote-data";
 import { useRemoteQuery } from "./lib/useRemoteQuery";
 import { useInlineEdit } from "./lib/useInlineEdit";
 import { messageOf } from "./lib/errors";
+import { formatCount } from "./lib/format";
 
 /** Detail view for one snippet: metadata, an editor, and the append-only
  *  version ledger with per-version preview and restore. */
@@ -101,7 +103,10 @@ function SnippetDetailView({
           <span aria-hidden>·</span>
           <ContentTypeEditor id={detail.id} value={detail.content_type} onUpdated={onUpdated} />
           <span aria-hidden>·</span>
-          <span>{detail.history_count} version(s)</span>
+          <span>
+            {formatCount(detail.history_count)}{" "}
+            {detail.history_count === 1 ? "version" : "versions"}
+          </span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -132,6 +137,7 @@ const IDLE: Submission = Object.freeze({ tag: "idle" as const });
 /** An inline editor that repoints a snippet at new content. */
 function Editor({ id, onUpdated }: { id: string; onUpdated: () => void }) {
   const [content, setContent] = useState("");
+  const adviceId = useId();
   const [submission, setSubmission] = useState<Submission>(IDLE);
 
   const busy = submission.tag === "submitting";
@@ -166,12 +172,14 @@ function Editor({ id, onUpdated }: { id: string; onUpdated: () => void }) {
           placeholder="New template content…"
           rows={6}
           aria-label="New version content"
+          aria-describedby={adviceId}
         />
         {submission.tag === "failed" && <Banner tone="error">{submission.message}</Banner>}
         <Button type="submit" loading={busy} disabled={!canSubmit}>
           {busy ? "Publishing…" : "Publish update"}
         </Button>
       </form>
+      <TemplateAdvice id={adviceId} text={content} />
     </Card>
   );
 }

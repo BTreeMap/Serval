@@ -31,7 +31,7 @@ use tokio::time::Instant;
 
 use crate::cache::CachedSnippet;
 use crate::db::models::{CacheMode, RouteId};
-use crate::renderer::Values;
+use crate::renderer::{Cursor, Values};
 use crate::state::DeliveryState;
 use http::{Fields, Parsed, Request, Status, Tag};
 
@@ -41,6 +41,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Body pieces sent as separate slices; further pieces are joined first.
 const MAX_PIECES: usize = 64;
+/// Joined pieces up to this many bytes go out in one write: splitting them
+/// would only wake the reader more often.
+const MAX_JOINED: usize = 1024 * 1024;
+/// Bytes joined for each write of a longer body. Reusing a small buffer costs
+/// less CPU than filling a large one, and one loopback TCP segment holds it.
+const STEP: usize = 60 * 1024;
 
 /// Accept connections on `listener` until `shutdown` resolves, then let open
 /// connections finish the request they are answering.
@@ -230,7 +236,8 @@ async fn respond(
     let mut reply = Reply {
         head,
         values: Values::default(),
-        surplus: Vec::new(),
+        joined: Vec::new(),
+        rest: None,
         body: Body::None,
         total: 0,
     };
@@ -245,7 +252,7 @@ async fn respond(
     let first = state.cache.near(&id, |snippet| {
         reply.prepare(state, &ask, snippet);
         match stream.try_write_vectored(&reply.slices(snippet)) {
-            Ok(sent) if sent == reply.total => Ok(None),
+            Ok(sent) if sent == reply.total && reply.rest.is_none() => Ok(None),
             Ok(sent) => Ok(Some((snippet.clone(), sent))),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 Ok(Some((snippet.clone(), 0)))
@@ -267,10 +274,13 @@ async fn respond(
             (snippet, 0)
         }
     };
-    let mut slices = reply.slices(&snippet);
-    let mut rest = &mut slices[..];
-    IoSlice::advance_slices(&mut rest, sent);
-    http::write_all(stream, rest).await
+    {
+        let mut slices = reply.slices(&snippet);
+        let mut unsent = &mut slices[..];
+        IoSlice::advance_slices(&mut unsent, sent);
+        http::write_all(stream, unsent).await?;
+    }
+    reply.send_rest(stream, &snippet).await
 }
 
 /// The parts of a request that shape its response.
@@ -291,13 +301,20 @@ enum Body {
 /// One response, held as what its slices point into. Preparing it and
 /// slicing it are apart so that the slices can be made again, without the
 /// work, when the first write did not take everything.
+///
+/// The first write takes the head, [`MAX_PIECES`] pieces and the pieces after
+/// them, joined, if they fit in [`MAX_JOINED`]. Otherwise it takes one
+/// [`STEP`] of them and the rest follows in such steps, so what a response
+/// holds does not grow with its length.
 struct Reply<'r> {
     head: &'r mut Vec<u8>,
     values: Values<'r>,
-    /// The pieces beyond [`MAX_PIECES`], joined.
-    surplus: Vec<u8>,
+    /// Pieces beyond the ones sent as slices, joined.
+    joined: Vec<u8>,
+    /// Where the body goes on after the first write, if it does.
+    rest: Option<Cursor>,
     body: Body,
-    /// Bytes on the wire.
+    /// Bytes in the first write.
     total: usize,
 }
 
@@ -336,20 +353,31 @@ impl<'r> Reply<'r> {
         }
 
         let content: &str = &snippet.content;
-        let mut length = 0;
+        self.rest = None;
+        let (mut length, mut in_first_write) = (content.len(), content.len());
         if rendered {
             self.values = snippet.template.resolve(content, ask.query);
-            self.surplus.clear();
-            let (mut pieces, surplus) = (0, &mut self.surplus);
-            snippet.template.render(content, &self.values, |piece| {
-                length += piece.len();
-                pieces += 1;
-                if pieces > MAX_PIECES {
-                    surplus.extend_from_slice(piece);
+            length = snippet.template.rendered_len(content, &self.values);
+            in_first_write = length;
+            if snippet.template.max_pieces() > MAX_PIECES && !ask.request.head_only {
+                let mut rest = Cursor::default();
+                in_first_write = (0..MAX_PIECES)
+                    .map_while(|_| {
+                        snippet
+                            .template
+                            .next_piece(content, &self.values, &mut rest)
+                    })
+                    .map(<[u8]>::len)
+                    .sum();
+                if length > in_first_write {
+                    let more = length - in_first_write;
+                    let limit = if more <= MAX_JOINED { more } else { STEP };
+                    self.joined.reserve_exact(limit);
+                    join_pieces(snippet, &self.values, &mut rest, &mut self.joined, limit);
+                    in_first_write += self.joined.len();
+                    self.rest = (length > in_first_write).then_some(rest);
                 }
-            });
-        } else {
-            length = content.len();
+            }
         }
 
         let mime = ask.filename.and_then(guess_mime);
@@ -372,7 +400,7 @@ impl<'r> Reply<'r> {
         self.body = if ask.request.head_only {
             Body::None
         } else {
-            self.total += length;
+            self.total += in_first_write;
             if rendered {
                 Body::Rendered
             } else {
@@ -393,19 +421,73 @@ impl<'r> Reply<'r> {
             Body::None => {}
             Body::Whole => slices.push(IoSlice::new(snippet.content.as_bytes())),
             Body::Rendered => {
-                snippet
-                    .template
-                    .render(&snippet.content, &self.values, |piece| {
-                        if slices.len() <= MAX_PIECES {
-                            slices.push(IoSlice::new(piece));
-                        }
-                    });
-                if !self.surplus.is_empty() {
-                    slices.push(IoSlice::new(&self.surplus));
+                let mut cursor = Cursor::default();
+                while slices.len() <= MAX_PIECES
+                    && let Some(piece) =
+                        snippet
+                            .template
+                            .next_piece(&snippet.content, &self.values, &mut cursor)
+                {
+                    slices.push(IoSlice::new(piece));
+                }
+                if !self.joined.is_empty() {
+                    slices.push(IoSlice::new(&self.joined));
                 }
             }
         }
         slices
+    }
+
+    /// Send what the first write left of a long rendered body.
+    async fn send_rest(&mut self, stream: &TcpStream, snippet: &CachedSnippet) -> io::Result<()> {
+        let Some(mut cursor) = self.rest.take() else {
+            return Ok(());
+        };
+        loop {
+            // A client that reads as fast as this writes never makes a write
+            // wait, so give the worker's other connections their turn here.
+            tokio::task::yield_now().await;
+            join_pieces(snippet, &self.values, &mut cursor, &mut self.joined, STEP);
+            let step = if self.joined.is_empty() {
+                // At the end, or at a piece too long to join.
+                match snippet
+                    .template
+                    .next_piece(&snippet.content, &self.values, &mut cursor)
+                {
+                    Some(long) => long,
+                    None => return Ok(()),
+                }
+            } else {
+                &self.joined
+            };
+            http::write_all(stream, &mut [IoSlice::new(step)]).await?;
+        }
+    }
+}
+
+/// Fill `joined` with the pieces after `cursor`, up to `limit` bytes.
+/// Stops before a piece that does not fit.
+fn join_pieces(
+    snippet: &CachedSnippet,
+    values: &Values<'_>,
+    cursor: &mut Cursor,
+    joined: &mut Vec<u8>,
+    limit: usize,
+) {
+    joined.clear();
+    loop {
+        let here = *cursor;
+        let Some(piece) = snippet
+            .template
+            .next_piece(&snippet.content, values, cursor)
+        else {
+            return;
+        };
+        if joined.len() + piece.len() > limit {
+            *cursor = here;
+            return;
+        }
+        joined.extend_from_slice(piece);
     }
 }
 
