@@ -39,6 +39,15 @@ pub struct Template {
 #[derive(Default)]
 pub struct Values<'q>(Vec<Option<Cow<'q, str>>>);
 
+/// A place in the rendered output. Copy it to come back to that place.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cursor {
+    /// The placeholder to look at next.
+    placeholder: usize,
+    /// How far the source is consumed.
+    source: usize,
+}
+
 #[inline]
 fn is_key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
@@ -148,33 +157,36 @@ impl Template {
         Values(values)
     }
 
-    /// Emit the rendered output piece by piece, in order: literal spans of
-    /// `source` and supplied values. Empty pieces are skipped. With no value
-    /// supplied this emits `source` whole, once.
-    pub fn render<'a>(
+    /// The next piece of the rendered output after `cursor`: a literal span of
+    /// `source` or a supplied value, never empty. `None` at the end. With no
+    /// value supplied the only piece is `source` whole.
+    pub fn next_piece<'a>(
         &self,
         source: &'a str,
         values: &'a Values<'_>,
-        mut emit: impl FnMut(&'a [u8]),
-    ) {
+        cursor: &mut Cursor,
+    ) -> Option<&'a [u8]> {
         let bytes = source.as_bytes();
-        let mut copied_until = 0;
-        for placeholder in &self.placeholders {
+        while let Some(placeholder) = self.placeholders.get(cursor.placeholder) {
             let Some(value) = &values.0[placeholder.key as usize] else {
+                cursor.placeholder += 1;
                 continue;
             };
-            let literal = &bytes[copied_until..placeholder.span.start as usize];
-            if !literal.is_empty() {
-                emit(literal);
+            let start = placeholder.span.start as usize;
+            if cursor.source < start {
+                let literal = &bytes[cursor.source..start];
+                cursor.source = start;
+                return Some(literal);
             }
+            cursor.source = placeholder.span.end as usize;
+            cursor.placeholder += 1;
             if !value.is_empty() {
-                emit(value.as_bytes());
+                return Some(value.as_bytes());
             }
-            copied_until = placeholder.span.end as usize;
         }
-        if copied_until < bytes.len() {
-            emit(&bytes[copied_until..]);
-        }
+        let rest = &bytes[cursor.source..];
+        cursor.source = bytes.len();
+        (!rest.is_empty()).then_some(rest)
     }
 }
 
@@ -187,8 +199,9 @@ mod tests {
     fn render_query(source: &str, query: &str) -> (String, bool) {
         let template = Template::compile(source);
         let values = template.resolve(source, query);
-        let mut pieces: Vec<&[u8]> = Vec::new();
-        template.render(source, &values, |piece| pieces.push(piece));
+        let mut cursor = Cursor::default();
+        let pieces: Vec<&[u8]> =
+            std::iter::from_fn(|| template.next_piece(source, &values, &mut cursor)).collect();
         let untouched = pieces.len() <= 1 && pieces.iter().all(|p| p.len() == source.len());
         let out = String::from_utf8(pieces.concat()).unwrap();
         (out, untouched)

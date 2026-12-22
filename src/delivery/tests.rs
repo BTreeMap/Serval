@@ -265,6 +265,69 @@ async fn fills_placeholders_and_takes_the_type_from_the_file_name() {
 }
 
 #[tokio::test]
+async fn a_long_rendered_body_arrives_whole() {
+    let plane = Plane::start().await;
+    let value = "v".repeat(9000);
+    // Pieces past the slice limit: short ones, values, and a literal too long
+    // to join, in the middle and at the end.
+    let long = "L".repeat(2 * MAX_JOINED + 1);
+    let part = |v: &str| {
+        let short: String = (0..150).map(|i| format!("{i}={v};")).collect();
+        format!("{short}{long}{v}{short}{v}{long}")
+    };
+    let id = plane.route(&part("{{v}}"), "text/plain").await;
+    let expected = part(&value);
+    let mut client = plane.connect().await;
+
+    // Twice, so that the second is answered from the worker's own reference,
+    // and a short request after each to show the framing held.
+    for _ in 0..2 {
+        client
+            .send(&format!(
+                "GET /{id}?v={value} HTTP/1.1\r\n\r\nHEAD /{id}?v={value} HTTP/1.1\r\n\r\nGET /{id}?v= HTTP/1.1\r\n\r\n"
+            ))
+            .await;
+        let whole = client.read(false).await;
+        assert!(whole.body == expected, "body differs");
+        let head = client.read(true).await;
+        assert_eq!(
+            head.header("content-length"),
+            Some(expected.len().to_string().as_str())
+        );
+        assert!(client.read(false).await.body == part(""), "body differs");
+    }
+}
+
+#[test]
+fn a_rendered_body_is_joined_in_bounded_steps() {
+    let signer = IdSigner::new("delivery-test-secret-0123456789abcdef");
+    let source = format!("{}{}", "{{v}}".repeat(400), "ab{{v}}".repeat(400));
+    let snippet = CachedSnippet::new(
+        DeliveryRecord {
+            content: source.clone(),
+            content_type: "text/plain".to_owned(),
+            cache_mode: CacheMode::Mutable,
+            target_hash: "h".repeat(64),
+        },
+        &signer,
+    );
+    let value = "x".repeat(15_000);
+    let query = format!("v={value}");
+    let values = snippet.template.resolve(&snippet.content, &query);
+    let (mut cursor, mut joined, mut body) = (Cursor::default(), Vec::new(), Vec::new());
+    loop {
+        join_pieces(&snippet, &values, &mut cursor, &mut joined);
+        if joined.is_empty() {
+            break;
+        }
+        assert!(joined.len() <= MAX_JOINED);
+        body.extend_from_slice(&joined);
+    }
+    assert!(body == source.replace("{{v}}", &value).into_bytes());
+    assert!(joined.capacity() <= 2 * MAX_JOINED);
+}
+
+#[tokio::test]
 async fn a_response_larger_than_the_socket_buffer_arrives_whole() {
     let plane = Plane::start().await;
     let half = 1 << 20;
