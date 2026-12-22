@@ -25,16 +25,15 @@ pub struct Config {
     /// best-effort guess from its own location.
     pub data_plane_url: Option<String>,
     pub cache_byte_budget: u64,
-    /// Deployment-wide secret salt for the route-id MAC. Keep it stable across
-    /// a deployment (rotating it invalidates every existing permalink/alias)
-    /// and never log it.
-    pub id_secret: String,
+    /// The keys for ids, ETags and page cursors are derived from it. Keep it
+    /// stable (another value invalidates every existing id) and never log it.
+    pub server_secret: String,
     pub auth: AuthConfig,
 }
 
-/// Minimum accepted length for `ID_SIGNING_SECRET`. A short secret undermines
+/// Minimum accepted length for `SERVAL_SERVER_SECRET`. A short secret undermines
 /// the MAC's unforgeability, so we refuse to boot below this bar.
-const MIN_ID_SECRET_LEN: usize = 32;
+const MIN_SECRET_LEN: usize = 32;
 
 impl Config {
     /// Load and validate configuration from environment variables, applying
@@ -57,7 +56,7 @@ impl Config {
 
         let cache_byte_budget = parse_or("CACHE_BYTE_BUDGET", 32 * 1024 * 1024)?;
 
-        let id_secret = load_id_secret()?;
+        let server_secret = load_server_secret()?;
 
         let auth = load_auth()?;
 
@@ -68,22 +67,22 @@ impl Config {
             data_plane_addr,
             data_plane_url,
             cache_byte_budget,
-            id_secret,
+            server_secret,
             auth,
         })
     }
 }
 
-/// Load the route-id signing secret, enforcing a minimum length so a weak salt
-/// cannot silently degrade the DoS mitigation.
-fn load_id_secret() -> Result<String> {
-    let secret = require("ID_SIGNING_SECRET").context(
-        "ID_SIGNING_SECRET is required: it keys the route-id MAC that shields \
-         the Data Plane from enumeration",
+/// Load the server secret, enforcing a minimum length so a weak one cannot
+/// silently degrade the DoS mitigation.
+fn load_server_secret() -> Result<String> {
+    let secret = require("SERVAL_SERVER_SECRET").context(
+        "SERVAL_SERVER_SECRET is required: every snippet URL is signed with a key \
+         derived from it",
     )?;
-    if secret.len() < MIN_ID_SECRET_LEN {
+    if secret.len() < MIN_SECRET_LEN {
         bail!(
-            "ID_SIGNING_SECRET must be at least {MIN_ID_SECRET_LEN} characters \
+            "SERVAL_SERVER_SECRET must be at least {MIN_SECRET_LEN} characters \
              (got {})",
             secret.len()
         );

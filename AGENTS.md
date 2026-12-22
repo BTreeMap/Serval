@@ -33,7 +33,7 @@ Ranked; earlier wins on conflict.
 - Every snippet = editable row in `routes`. No immutable snippet kind. Content id addresses one version; it is not a row in `routes`.
 - Persistent formats, change any and every issued URL dies:
   - id = base64url without padding of 48 bytes = 32-byte prefix ‖ 16-byte MAC; 64 characters.
-  - MAC = first 16 bytes of `blake3::keyed_hash(key, prefix)`; key = `blake3::derive_key("serval route-id mac v1", ID_SIGNING_SECRET)`.
+  - MAC = first 16 bytes of `blake3::keyed_hash(key, prefix)`; key = `blake3::derive_key("serval route-id mac v1", SERVAL_SERVER_SECRET)`.
   - Content id prefix = `blake3::hash(content)`; same value is `content_blocks.hash_id`. Depends on content bytes only, never on content type, file name or extension.
   - Route id prefix = 32 CSPRNG bytes.
 - Placeholder grammar `{{[a-zA-Z0-9_]+}}` is contract with stored templates. Key absent from query stays literal. Repeated query key: last value wins.
@@ -60,7 +60,7 @@ Ranked; earlier wins on conflict.
 - Data Plane pool pinned to `default_transaction_read_only = on` (`db::connect_read_only`). Schema never applied through it.
 - Every Data Plane response, errors included (`http::head` writes them): `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer`. Query values land in body unescaped; these headers keep any content type inert. Do not rewrite content types instead.
 - File name extension picks response MIME (`mime_guess`), else stored `content_type`. Never affects id.
-- Never log `DATABASE_URL` or `ID_SIGNING_SECRET`. `log_startup_config` logs every other setting.
+- Never log `DATABASE_URL` or `SERVAL_SERVER_SECRET`. `log_startup_config` logs every other setting.
 - Control Plane sends no CORS headers. Dashboard is same origin; `npm run dev` proxies `/api`. Cross-origin browser caller = design its authentication first, then CORS.
 - Workflows: top-level `permissions: {}`; job that runs dependency code (`npm ci`, cargo build) gets read-only token; job with write token runs no build code. `docker-publish.yml` never runs on pull requests. Caches saved only by trusted runs: rust-cache by pushes to `main`, Docker layer cache by `docker-publish.yml` (`main`, release tags).
 

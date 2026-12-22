@@ -80,7 +80,7 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
     let cache = DeliveryCache::new(config.cache_byte_budget);
     // One signer derived from the deployment secret: the Control Plane mints
     // signed ids, the Data Plane verifies them. Both must share the same key.
-    let signer = crypto::IdSigner::new(&config.id_secret);
+    let signer = crypto::IdSigner::new(&config.server_secret);
     let auth = std::sync::Arc::new(
         AuthService::new(config.auth)
             .await
@@ -186,7 +186,7 @@ fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener
 
 /// Log all non-secret configuration fields before any are consumed.
 ///
-/// Secrets (`DATABASE_URL`, `ID_SIGNING_SECRET`) are deliberately omitted.
+/// Secrets (`DATABASE_URL`, `SERVAL_SERVER_SECRET`) are deliberately omitted.
 /// Every setting that has a non-obvious default, or that silently degrades
 /// security when left at its default, is logged at `WARN` level; everything
 /// else is `INFO`.
