@@ -88,7 +88,7 @@ Ranked; earlier wins on conflict.
 - Per connection, made once: one timer (re-armed when it fires early) and one `stop.changed()` future. Neither is rebuilt per request; a new `changed` takes a lock shared by all workers.
 - Miss = 1 round trip.
 - Global allocator = mimalloc, set in `lib.rs` for every target so tests and benches measure what ships. musl's own allocator takes one lock for all threads and cuts throughput by more than half. Bindings = Microsoft's own (`contrib/rust` in mimalloc repo), git dependency on release tag, no features: default build, not `secure`. Update = move tag.
-- Data Plane binds one `SO_REUSEPORT` socket per CPU on Unix, one listener elsewhere.
+- Data Plane binds one `SO_REUSEPORT` socket per CPU.
 - Measure with `cargo bench`: worker CPU per request by scenario, best of interleaved rounds, next to floor. Judge change by `over` and `ratio` columns; requests per second depend on client and neighbors. Kernel column = TCP stack, and on loopback over half of it is delivering response to client's socket. Reference, musl on shared 2.3 GHz Xeon, ratio to floor: forged id, `304`, 20 KiB static 1.05 to 1.3; 20 KiB with 8 placeholders 1.5.
 
 ## 6. Claims that matter are tested
@@ -105,14 +105,15 @@ Ranked; earlier wins on conflict.
 
 ## 7. Least code, least runtime
 
+- Runs on Linux only. No code, CI job or binary for another system.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Invalid states unrepresentable. Errors: `thiserror` types, `anyhow` at boundary, never swallowed. `ApiError::Internal` logs cause, returns opaque body.
 - Comments rare: only what code cannot say. No doc comments restating names.
 - Dependencies latest stable; no unused crate or feature. `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
 - Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`: change together. Node version in `Dockerfile` and `.github/actions/frontend/action.yml`: same.
-- `pprof` = dev-dependency for Unix only; release binary never links it.
+- `pprof` = dev-dependency; release binary never links it.
 - Image = `scratch` plus static musl `/serval` plus CA bundle, one layer, uid 65532; runs read-only with no capabilities. New runtime file only if binary cannot run without it. No glibc: it puts far more C in process than musl. arm64 binary is non-PIE (Rust aarch64 musl has no static-pie); accepted.
-- `Dockerfile` = only Linux build recipe. Image and Linux release binaries both come out of it (`build-binaries.yml` exports image root).
+- `Dockerfile` = only build recipe. Image and release binaries both come out of it (`build-binaries.yml` exports image root).
 
 ## Dashboard
 
@@ -136,7 +137,7 @@ cargo clippy --all-features --all-targets -- -D warnings
 cargo test                                                                 # unit
 cargo test --features integration -- --test-threads=1                      # unit and acceptance, needs Docker
 docker build -t serval:dev . && .github/smoke.sh serval:dev                # image as shipped
-cargo bench                                                                # Data Plane CPU per request, Linux
+cargo bench                                                                # Data Plane CPU per request
 cargo test --release --features integration --test performance_harness -- --ignored --nocapture
 RUSTFLAGS="-C force-frame-pointers=yes" cargo test --profile profiling --features integration,profiling \
   --test performance_harness representative_hot_path_flamegraphs -- --ignored --nocapture

@@ -62,7 +62,7 @@ fn main() {
 
 /// Run the production frontend build, installing dependencies if needed.
 fn build_frontend(frontend: &Path) -> Result<(), String> {
-    let npm = npm_command();
+    let npm = std::env::var("NPM").unwrap_or_else(|_| "npm".to_owned());
 
     if !frontend.join("node_modules").exists() {
         run(&npm, &["ci"], frontend).map_err(|e| format!("`npm ci` failed: {e}"))?;
@@ -70,17 +70,6 @@ fn build_frontend(frontend: &Path) -> Result<(), String> {
 
     run(&npm, &["run", "build"], frontend).map_err(|e| format!("`npm run build` failed: {e}"))?;
     Ok(())
-}
-
-/// The npm executable name, accounting for Windows' `npm.cmd`.
-fn npm_command() -> String {
-    std::env::var("NPM").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "npm.cmd".to_owned()
-        } else {
-            "npm".to_owned()
-        }
-    })
 }
 
 /// Run a command in `dir`, returning a readable error on failure.

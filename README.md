@@ -161,7 +161,7 @@ Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/btreemap/se
 | `X.Y.Z`, `X.Y` | One release, such as `0.0.4` |
 | `latest` | The newest commit on `main` that passed the checks |
 
-The compose file uses `stable`. Set `SERVAL_IMAGE_TAG` to use another tag, or run `docker compose --profile build up --build` to build from your checkout. Each release also carries binaries for Linux, macOS and Windows. The Linux binaries are the ones in the images and run on any distribution.
+The compose file uses `stable`. Set `SERVAL_IMAGE_TAG` to use another tag, or run `docker compose --profile build up --build` to build from your checkout. Each release also carries the Linux binaries from the images, which run on any distribution.
 
 ## Contributing
 
