@@ -56,7 +56,7 @@ impl Harness {
 
         let pool = db::connect(&database_url, 16)
             .await
-            .expect("failed to connect and apply schema");
+            .expect("failed to connect and migrate");
         let repo = Repository::new(pool);
 
         let cache = DeliveryCache::new(64 * 1024 * 1024);

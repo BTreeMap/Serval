@@ -1,8 +1,7 @@
-//! Database access: connection pool, schema, models, and the CAS repository.
+//! Database access: connection pools, migrations, models, and the CAS repository.
 
 pub mod models;
 mod repo;
-mod schema;
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -12,7 +11,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 pub use repo::{CreateRoute, Repository, RouteMetadataPatch};
 
-/// Connect to PostgreSQL and apply the idempotent startup schema.
+/// Connect to PostgreSQL and run the migrations it does not have yet.
 ///
 /// All persistence flows through the single returned pool; handlers must never
 /// open ad-hoc connections of their own.
@@ -23,7 +22,8 @@ pub async fn connect(database_url: &str, max_connections: u32) -> Result<PgPool,
         .connect(database_url)
         .await?;
 
-    schema::apply(&pool).await?;
+    // Applied migrations are recorded with checksums; an edited one fails here.
+    sqlx::migrate!().run(&pool).await?;
 
     Ok(pool)
 }
@@ -34,7 +34,7 @@ pub async fn connect(database_url: &str, max_connections: u32) -> Result<PgPool,
 /// PostgreSQL itself rejects any `INSERT`/`UPDATE`/`DELETE`/DDL the moment a
 /// data-plane code path attempts a write — a server-enforced guarantee that a
 /// compromise of the public plane cannot mutate storage, independent of the
-/// Rust types. The schema is intentionally *not* applied here; migrations are
+/// Rust types. Migrations do *not* run here; they are
 /// the Control Plane's responsibility through [`connect`].
 pub async fn connect_read_only(
     database_url: &str,

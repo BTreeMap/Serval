@@ -24,7 +24,7 @@ Ranked; earlier wins on conflict.
 ## 1. Stored data never breaks
 
 - Live deployments exist. Code may be rewritten freely; stored rows and issued URLs must keep working.
-- Schema = `src/db/schema.rs`, applied on every boot by `db::connect`. No migration runner. Every statement idempotent: `CREATE ... IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, guarded `DO` block. One statement per `sqlx::query` (extended protocol rejects several).
+- Schema = `migrations/`, run by `sqlx::migrate!` in `db::connect` at every start, CLI included. Schema change = new file and a check in `tests/upgrade.rs`. Never edit applied file: sqlx compares checksums, refuses to start.
 - Schema change additive. New `NOT NULL` column needs default or backfill. Never drop or rename populated column or table without copy that keeps data.
 - `content_blocks` write-once: `INSERT ... ON CONFLICT DO NOTHING`. Never `UPDATE`, never `DELETE`.
 - `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. Each content `PATCH` and each restore appends one row, also when content is identical to current. Metadata change (`content_type`, `title`, `description`) appends no row.
@@ -57,7 +57,7 @@ Ranked; earlier wins on conflict.
 - Data Plane: `GET` and `HEAD` on `/{id}` and `/{id}/{filename}` only. No authentication, no telemetry, no analytics state.
 - Data Plane speaks HTTP/1.1 through its own loop (`delivery/http.rs`); `httparse` parses, nothing else does. No request bodies: `Transfer-Encoding`, or `Content-Length` other than `0`, = `400` and close, so no proxy in front can disagree about where request ends. Other method = `405` and close. Head over 16 KiB or over 64 headers = `431` and close. No HTTP/2.
 - Slow clients cannot hold a worker: 30 s to send one head, 120 s idle between requests, 30 s for a blocked write.
-- Data Plane pool pinned to `default_transaction_read_only = on` (`db::connect_read_only`). Schema never applied through it.
+- Data Plane pool pinned to `default_transaction_read_only = on` (`db::connect_read_only`). Migrations never run through it.
 - Every Data Plane response, errors included (`http::head` writes them): `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Referrer-Policy: no-referrer`. Query values land in body unescaped; these headers keep any content type inert. Do not rewrite content types instead.
 - File name extension picks response MIME (`mime_guess`), else stored `content_type`. Never affects id.
 - Never log `DATABASE_URL` or `SERVAL_SERVER_SECRET`. `log_startup_config` logs every other setting.
@@ -160,13 +160,14 @@ cd frontend && npm ci && npm run verify                                    # lin
 | `src/main.rs` | CLI (`serve`, `admin`), wiring of both planes, listeners |
 | `src/config.rs` | Environment variables, validation |
 | `src/crypto.rs` | `IdSigner`: ids, MAC, ETag, cursor MAC |
-| `src/db/` | Pools, schema, models, `Repository` queries |
+| `migrations/` | Database schema |
+| `src/db/` | Pools, migrations at start, models, `Repository` queries |
 | `src/cache.rs` | `DeliveryCache` |
 | `src/delivery/` | Data Plane: accept loop, workers, request handling; `http.rs` = wire format |
 | `src/renderer.rs` | `Template`: placeholder compile, resolve, output piece by piece |
 | `src/api/` | Control Plane: routes, handlers, `Caller`, cursors, embedded assets |
 | `src/auth/` | Auth modes, token validation, key set cache |
-| `tests/`, `benches/` | Acceptance suite, performance harness, CPU-per-request benchmark |
+| `tests/`, `benches/` | Acceptance suite, upgrade from an older database, performance harness, CPU-per-request benchmark |
 | `frontend/src/lib/` | Pure core |
 | `frontend/src/kit/` | Look shared with Lynx and Eider |
 | `frontend/src/` | API client, sign-in, screens |

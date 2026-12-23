@@ -70,7 +70,7 @@ impl Harness {
 
         let pool = db::connect(&database_url, 8)
             .await
-            .expect("failed to connect and apply schema");
+            .expect("failed to connect and migrate");
         let repo = Repository::new(pool.clone());
 
         // The single shared cache is the crux of acceptance criterion #1.
@@ -445,7 +445,7 @@ impl OAuthHarness {
 
         let pool = db::connect(&database_url, 8)
             .await
-            .expect("failed to connect and apply schema");
+            .expect("failed to connect and migrate");
         let repo = Repository::new(pool.clone());
 
         let jwt_secret = b"acceptance-suite-oauth-shared-secret".to_vec();
