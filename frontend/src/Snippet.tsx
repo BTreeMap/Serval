@@ -1,20 +1,19 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { ExternalLink, Fingerprint, Link as LinkIcon, Pencil } from "lucide-react";
+import { get, type Answer } from "#kit/answers.ts";
 import { Button } from "#kit/Button.tsx";
 import { CopyButton, CopyItem } from "#kit/Copy.tsx";
 import { Menu, MenuItem } from "#kit/Menu.tsx";
 import { Note } from "#kit/Note.tsx";
+import { Unroll } from "#kit/Unroll.tsx";
+import { useAnswer, useStart } from "#kit/useAnswer.ts";
 import { api, deliveryUrl, type SnippetSummary } from "./api";
 import { useAuth } from "./auth-context";
 import { Composer } from "./Composer";
 import { changesFrom, type Draft } from "./lib/draft";
-import { forget } from "./lib/recent";
-import { messageOfRemote, valueOf } from "./lib/remote-data";
-import { useRemoteQuery } from "./lib/useRemoteQuery";
-import { openSnippet, type OpenSnippet } from "./open-snippet";
 import { Page } from "./Page";
-import { loadPrefetched, prefetchKey } from "./prefetch";
+import { reread, snippet, type OpenSnippet } from "./sources";
 import { SnippetTile } from "./SnippetTile";
 import { titleOf } from "./title";
 import { Versions } from "./Versions";
@@ -22,69 +21,70 @@ import { Versions } from "./Versions";
 export function Snippet() {
     const { id = "" } = useParams<{ id: string }>();
     const editing = useMatch("/s/:id/edit") !== null;
-    const key = prefetchKey.snippet(id);
-    // The read after an edit or a restore must not use what a hover fetched before it.
-    const { state, fresh, refresh } = useRemoteQuery(key, (signal, isRevalidation) =>
-        isRevalidation ? openSnippet(id, signal) : loadPrefetched(key, () => openSnippet(id, signal)),
-    );
-    // A change moves the snippet to the top of the list, so the list seen before is wrong.
-    const onChanged = useCallback(() => {
-        forget(prefetchKey.snippetsList());
-        return refresh();
-    }, [refresh]);
+    const answer = useAnswer(snippet(id));
+    return editing ? <Editing key={id} id={id} answer={answer} /> : <Reading key={id} answer={answer} />;
+}
 
-    const open = valueOf(state);
-    const error = messageOfRemote(state);
+function Reading({ answer: { value: open, error } }: { answer: Answer<OpenSnippet> }) {
     // The row that was pressed says enough for the head to stand before the first answer.
     const row = useLocation().state as SnippetSummary | null;
     const known = open?.detail ?? row;
-
-    if (editing) {
-        return (
-            <Page back={`/s/${id}`}>
-                {error && <Note>{error}</Note>}
-                {open && fresh ? <Edit key={id} open={open} onChanged={onChanged} /> : !error && <Waiting />}
-            </Page>
-        );
-    }
     return (
         <Page back="/">
             {known && <Head snippet={known} text={open?.text} />}
             {error && <Note>{error}</Note>}
-            {(open || (known && !error)) && <Body key={id} open={open} onChanged={onChanged} />}
+            {(open || !error) && (
+                <Unroll ready={open !== undefined} paper={known !== null}>
+                    <pre className="paper mono">{open?.text}</pre>
+                </Unroll>
+            )}
+            {open && <Versions open={open} />}
         </Page>
     );
 }
 
-// Starts only from a fresh read: saving over a remembered text could undo what someone else wrote since.
-function Edit({ open: { detail, text }, onChanged }: { open: OpenSnippet; onChanged: () => Promise<void> }) {
+// Fresh answer only: saving over old text could undo someone's work.
+function Editing({ id, answer }: { id: string; answer: Answer<OpenSnippet> }) {
+    const open = useStart(answer);
     const navigate = useNavigate();
-    const start = useMemo<Draft>(() => ({ title: detail.title ?? "", description: detail.description ?? "", content: text, contentType: detail.content_type }), [detail, text]);
-    const show = () => navigate(`/s/${detail.id}`, { replace: true });
+    const start = useMemo<Draft | undefined>(
+        () => open && { title: open.detail.title ?? "", description: open.detail.description ?? "", content: open.text, contentType: open.detail.content_type },
+        [open],
+    );
+    const show = () => navigate(`/s/${id}`, { replace: true });
     const save = async (draft: Draft) => {
-        const change = changesFrom(start, draft);
+        const change = start && changesFrom(start, draft);
         if (change) {
-            await api.updateSnippet(detail.id, change);
-            await onChanged();
+            await api.updateSnippet(id, change);
+            await reread(id);
         }
         show();
     };
-    return <Composer start={start} action="Save" onSave={save} onCancel={show} />;
+    return (
+        <Page back={`/s/${id}`}>
+            {!start && answer.error && <Note>{answer.error}</Note>}
+            {(start || !answer.error) && (
+                <Unroll ready={start !== undefined} paper>
+                    {start && <Composer start={start} action="Save" onSave={save} onCancel={show} />}
+                </Unroll>
+            )}
+        </Page>
+    );
 }
 
-function Head({ snippet, text }: { snippet: Omit<SnippetSummary, "updated_at">; text: string | undefined }) {
-    const { id } = snippet;
+function Head({ snippet: known, text }: { snippet: Omit<SnippetSummary, "updated_at">; text: string | undefined }) {
+    const { id } = known;
     const { me } = useAuth();
     const navigate = useNavigate();
     const url = deliveryUrl(id);
-    const stranger = snippet.owner_id !== me?.user_id ? (snippet.owner_id ?? undefined) : undefined;
+    const stranger = known.owner_id !== me?.user_id ? (known.owner_id ?? undefined) : undefined;
     return (
         <section className="head">
             <div>
-                <SnippetTile snippet={snippet} large by={stranger} />
+                <SnippetTile snippet={known} large by={stranger} />
                 <div className="grow">
-                    <h1 className="cut">{titleOf(snippet)}</h1>
-                    {snippet.description && <p className="soft">{snippet.description}</p>}
+                    <h1 className="cut">{titleOf(known)}</h1>
+                    {known.description && <p className="soft">{known.description}</p>}
                 </div>
             </div>
             <div className="line">
@@ -95,7 +95,7 @@ function Head({ snippet, text }: { snippet: Omit<SnippetSummary, "updated_at">; 
                     Edit
                 </Button>
                 <Menu ring>
-                    <CopyItem text={text ?? (() => openSnippet(id).then((s) => s.text))}>Copy text</CopyItem>
+                    <CopyItem text={text ?? (() => get(snippet(id)).then((open) => open.text))}>Copy text</CopyItem>
                     <MenuItem icon={ExternalLink} href={url}>
                         Open
                     </MenuItem>
@@ -107,28 +107,5 @@ function Head({ snippet, text }: { snippet: Omit<SnippetSummary, "updated_at">; 
                 </Menu>
             </div>
         </section>
-    );
-}
-
-const Waiting = () => (
-    <div className="paper mono" role="status" aria-label="Loading">
-        <i className="caret" />
-    </div>
-);
-
-// Nothing stands below a sheet of unknown height. It lies there from the press, one line high.
-// Its text unrolls it, and the versions come out from under it. A text that is there already just shows.
-function Body({ open, onChanged }: { open: OpenSnippet | null; onChanged: () => Promise<void> }) {
-    const [waited] = useState(open === null);
-    if (!open) return <Waiting />;
-    return (
-        <>
-            <div className={waited ? "unroll" : undefined}>
-                <pre className="paper mono">{open.text}</pre>
-            </div>
-            <div className={waited ? "follow" : undefined}>
-                <Versions detail={open.detail} onRestored={onChanged} />
-            </div>
-        </>
     );
 }

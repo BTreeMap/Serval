@@ -109,7 +109,7 @@ Ranked; earlier wins on conflict.
 - Runs on Linux only. No code, CI job or binary for another system.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Invalid states unrepresentable. Errors: `thiserror` types, `anyhow` at boundary, never swallowed. `ApiError::Internal` logs cause, returns opaque body.
-- Comments rare: only what code cannot say. No doc comments restating names.
+- Comments rare, caveman, one line if possible: only what code cannot say. No doc comments restating names.
 - Dependencies latest stable; no unused crate or feature. `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
 - Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`: change together. Node version in `Dockerfile` and `.github/actions/frontend/action.yml`: same.
 - `pprof` = dev-dependency; release binary never links it.
@@ -118,8 +118,8 @@ Ranked; earlier wins on conflict.
 
 ## Dashboard
 
-- `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `remote-data.ts` (`loading | success | failure`, failure keeps last good value), `recent.ts` (what tab read lately, bounded, emptied by sign-out), `pagination.ts`, `useRemoteQuery.ts`, `useCursorPager.ts`, `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
-- Look and small controls = `frontend/src/kit/`, same files as in Lynx and Eider. Read its `README.md` before any screen work. Change there = same change in all three. App's own CSS (`src/index.css`) stays tiny: new class only when kit has none. No Tailwind, no web font, no second icon set.
+- `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
+- Look and small controls = `frontend/src/kit/`, same files as in Lynx, Eider and Nuthatch. Read its `README.md` before any screen work. Change there = same change in all four. App's own CSS (`src/index.css`) stays tiny: new class only when kit has none. No Tailwind, no web font, no second icon set.
 - Import kit through `#kit/` (`imports` in `package.json`).
 - Icon = kind of snippet, from content type, else extension in title, else plain text (`lib/kinds.ts`). Nothing stored for it. Tone = which snippet, from its id.
 - Version mark = `Patches` from `target_hash`: same text, same mark. Editor shows on it only when someone else.
@@ -130,10 +130,10 @@ Ranked; earlier wins on conflict.
 - Derive, never store what render can compute. `react-hooks` lint complaint = change state shape; no `eslint-disable`.
 - Every request goes through `api.ts`. No `fetch` elsewhere. Dashboard never calls Data Plane.
 - Delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
-- Cursor is black box: store, send back, never parse. After create, update or restore: `refresh()` from first page, never patch loaded pages. Revalidation never answered from prefetch cache (`isRevalidation`).
+- Cursor is black box: store, send back, never parse. After create, update or restore: `changed(snippets.key)`, first page is read again and `renew` keeps pages after it.
 - `version_number` comes from server, never from array position.
-- Screen seen before shows remembered value at once (`useRemoteQuery` + `recent.ts`) and reads it again. Remembered = to look at, not to edit: `Edit` waits for `fresh`, else save undoes text written elsewhere since. Change that reorders list = `forget` list.
-- Draw nothing below box whose height is not known yet. Snippet page: head at once from pressed row (router `state`), then details and text together (`openSnippet`). Until then sheet one line high (`Waiting`); its text unrolls it. Animation only where user saw page wait.
+- Every read = `Source` in `frontend/src/sources.ts`, shown by `useAnswer`. No loading flag, no fetch in component. Rules for old and fresh answers and for parts of unknown height: kit README, "What takes time".
+- Snippet page: head at once from pressed row (router `state`), then details and text together (one source), text in `Unroll`. First page's sources (`sourcesOf`) are read before first render, beside sign-in check: new page = add it there.
 - New page starts at top (`App`). Back and Forward keep place: needs list on screen in same frame, so remembered list.
 - Restore shows only where text differs from live one (`history[0]`), so row without it = what snippet serves now. No label for it: newest stands first.
 - Only `ApiError` message reaches user (`messageOf`).
