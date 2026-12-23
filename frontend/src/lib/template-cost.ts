@@ -1,7 +1,4 @@
-/** How large a response a template allows.
- *
- *  Every query value shares one request head, so a response can grow past the
- *  template only through a key that is written many times. */
+/** Query fits in one request head, so only a key written many times makes response large. */
 
 export interface Repeated {
     readonly key: string;
@@ -9,16 +6,14 @@ export interface Repeated {
 }
 
 export interface TemplateCost extends Repeated {
-    /** About the most bytes one response can have. */
     readonly largestResponse: number;
 }
 
-/** Largest request head the server accepts: `MAX_HEAD` in `src/delivery/http.rs`. */
+/** `MAX_HEAD` in `src/delivery/http.rs`. */
 const REQUEST_HEAD = 16 * 1024;
-/** Repeats of one key worth a notice: together they can add 1 MiB. */
+/** Together they can add 1 MiB. */
 const MANY = 64;
 
-/** The cost of a template that repeats a key many times, else `null`. */
 export function templateCost(text: string): TemplateCost | null {
     const repeated = mostRepeatedKey(text, MANY);
     return (
@@ -36,19 +31,15 @@ for (const char of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567
     IS_KEY[char.charCodeAt(0)] = 1;
 }
 
-/** Keys per bucket. A bucket is 16 integers, one cache line: five of
- *  (hash, second hash, count), then how many placeholders found no room. */
+/** 16 integers = one cache line: five of (hash, second hash, count), then count of those without room. */
 const WAYS = 5;
 let table = new Int32Array(0);
 
-/** The most repeated key, or `null` if none occurs `limit` times.
- *
- *  The grammar is the server's (`src/renderer.rs`): `{{`, one or more of
- *  `[A-Za-z0-9_]`, `}}`. `placeholder-cases.json` holds both to it.
- *
- *  Runs on every edit. The browser's own search skips text between openers, and
- *  each character of a placeholder is read once: keys are counted by hash, with
- *  no string built per key. */
+/**
+ * Grammar = server's (`src/renderer.rs`), `placeholder-cases.json` holds both to it.
+ * Runs on every edit: browser's own search skips text between openers, keys are counted by hash,
+ * no string is built.
+ */
 export function mostRepeatedKey(text: string, limit: number): Repeated | null {
     // Fewer openers than `limit`: no key can reach it.
     for (let seen = 0, at = 0; seen < limit; seen++, at += 2) {
@@ -56,7 +47,6 @@ export function mostRepeatedKey(text: string, limit: number): Repeated | null {
         if (at < 0) return null;
     }
 
-    // About one bucket for every 256 characters.
     const bits = Math.max(4, 32 - Math.clz32(text.length >>> 8));
     if (table.length < 16 << bits) table = new Int32Array(16 << bits);
     else table.fill(0, 0, 16 << bits);
@@ -70,12 +60,12 @@ export function mostRepeatedKey(text: string, limit: number): Repeated | null {
     while (i >= 0) {
         i += 2;
         let c = text.charCodeAt(i);
-        // `{{{`: only the last two braces of a run can open.
+        // `{{{`: only last two braces open.
         while (c === OPEN) c = text.charCodeAt(++i);
         const start = i;
         let h1 = 0;
         let h2 = 0;
-        // Past the end `c` is NaN, which is not below 128.
+        // Past end `c` is NaN: not below 128.
         while (c < 128 && IS_KEY[c] === 1) {
             h1 = Math.imul(h1 ^ c, 0x01000193);
             h2 = Math.imul(h2 + c, 0x9e3779b1);
@@ -83,7 +73,7 @@ export function mostRepeatedKey(text: string, limit: number): Repeated | null {
         }
         const end = i;
         if (c === CLOSE && end > start && text.charCodeAt(end + 1) === CLOSE) {
-            // Zero marks a free way, so the first hash is never zero.
+            // Zero marks free way.
             h1 = Math.imul(h1 ^ (h1 >>> 15), 0x85ebca6b) | 1;
             let way = (h1 >>> (32 - bits)) << 4;
             const last = way + 3 * WAYS;
@@ -103,11 +93,10 @@ export function mostRepeatedKey(text: string, limit: number): Repeated | null {
             i = end + 2;
             c = text.charCodeAt(i);
         }
-        // The next opener is often right here; otherwise search for it.
         if (c !== OPEN || text.charCodeAt(i + 1) !== OPEN) i = text.indexOf("{{", i);
     }
 
-    // A repeated key may be among those that found no room.
+    // Repeated key may be among those without room.
     if (crowded >= limit && crowded > best) return countEveryKey(text, limit);
     return best < limit ? null : { key: text.slice(bestStart, bestEnd), count: best };
 }

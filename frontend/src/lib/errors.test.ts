@@ -10,9 +10,7 @@ test("passes through a message the Control Plane wrote for a human", () => {
 });
 
 test("collapses everything else, so runtime vocabulary never reaches the UI", () => {
-    // A dropped connection surfaces as a TypeError whose message ("Failed to
-    // fetch", "NetworkError when attempting to fetch resource") is browser
-    // trivia, not guidance.
+    // Browser's own words ("Failed to fetch") help nobody.
     assert.equal(messageOf(new TypeError("Failed to fetch")), GENERIC);
     assert.equal(messageOf(new Error("kaboom")), GENERIC);
     assert.equal(messageOf("a bare string"), GENERIC);

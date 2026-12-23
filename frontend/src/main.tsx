@@ -7,7 +7,7 @@ import { ahead } from "#kit/answers.ts";
 import { App } from "./App.tsx";
 import { sourcesOf } from "./sources.ts";
 
-// Ask for page's contents together with who is here, not after.
+// Together with sign-in check, not after it.
 ahead(...sourcesOf(window.location.pathname));
 
 createRoot(document.getElementById("root")!).render(

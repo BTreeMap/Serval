@@ -1,6 +1,6 @@
 import type { Face } from "#kit/Animal.tsx";
 
-// The icon in public/favicon.svg, in parts, so that Serval can close its eyes.
+// `public/favicon.svg` in parts, so that eyes can close.
 export const serval: Face = {
     name: "Serval",
     shape: (

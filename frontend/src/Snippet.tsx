@@ -26,7 +26,7 @@ export function Snippet() {
 }
 
 function Reading({ answer: { value: open, error } }: { answer: Answer<OpenSnippet> }) {
-    // The row that was pressed says enough for the head to stand before the first answer.
+    // Pressed row is enough for head, before first answer.
     const row = useLocation().state as SnippetSummary | null;
     const known = open?.detail ?? row;
     return (

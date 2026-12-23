@@ -10,7 +10,6 @@ import { templateCost } from "./lib/template-cost";
 
 type Saving = { readonly tag: "idle" } | { readonly tag: "saving" } | { readonly tag: "failed"; readonly message: string };
 
-// One sheet of paper for a new snippet and for an edit.
 export function Composer({ start, action, onSave, onCancel }: { start: Draft; action: string; onSave: (draft: Draft) => Promise<void>; onCancel?: () => void }) {
     const [draft, setDraft] = useState(start);
     const [saving, setSaving] = useState<Saving>({ tag: "idle" });
@@ -39,7 +38,7 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
         <section className="group">
             <form className="paper composer" onSubmit={save} onKeyDown={onKeyDown}>
                 <input className="serif" aria-label="Title" placeholder="Title" maxLength={255} value={draft.title} onChange={(e) => set({ title: e.target.value })} />
-                {/* Waits for a title, so that a quick paste sees one field less. */}
+ {/* Appears with title: quick paste sees one field less. */}
                 {(draft.title || draft.description) && (
                     <input className="soft" aria-label="Description" placeholder="Description" maxLength={4096} value={draft.description} onChange={(e) => set({ description: e.target.value })} />
                 )}
@@ -75,7 +74,6 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
 
 const OTHER = "other";
 
-// The usual types by name. Any other one is typed in.
 function ContentType({ value, onChange }: { value: string; onChange: (type: string) => void }) {
     const [typing, setTyping] = useState(false);
     if (typing) {

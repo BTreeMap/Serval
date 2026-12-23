@@ -16,7 +16,7 @@ const ICON: Record<Kind, LucideIcon> = {
     feed: Rss,
 };
 
-// The icon says what a snippet holds, the tone which snippet it is.
+// Icon = what it holds, tone = which one.
 export function SnippetTile({ snippet: s, large, by }: { snippet: { id: string; content_type: string; title?: string | null }; large?: boolean; by?: string }) {
     return <Tile id={s.id} icon={ICON[kindOf(s.content_type, s.title)]} large={large} by={by} />;
 }

@@ -8,7 +8,7 @@ import { SignIn } from "./SignIn";
 import { Snippet } from "./Snippet";
 
 export function App() {
-    // A new page starts at its top. The browser keeps the place of one that Back or Forward returns to.
+    // New page starts at top. Browser keeps place for Back and Forward.
     const { key } = useLocation();
     const returning = useNavigationType() === "POP";
     useLayoutEffect(() => {
@@ -25,7 +25,7 @@ export function App() {
     );
 }
 
-// With AUTH_MODE=none, and behind Cloudflare Access, the first probe already finds a user.
+// `AUTH_MODE=none`, Cloudflare Access: first probe finds user already.
 function SignedIn() {
     const { me, loading } = useAuth();
     if (loading) return null;
