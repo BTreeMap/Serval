@@ -17,6 +17,7 @@ type TextOf = (hash: string) => Promise<string>;
 // Newest first. A restore adds a version, so the snippet is read again and this list starts over.
 export function Versions({ detail, textOf, onRestored }: { detail: SnippetDetail; textOf: TextOf; onRestored: () => Promise<void> }) {
     const { id } = detail;
+    const live = detail.history[0].target_hash;
     const first = useMemo<Page<HistoryItem>>(() => ({ items: detail.history, nextCursor: detail.history_next_cursor }), [detail]);
     const pager = useCursorPager(
         first,
@@ -48,7 +49,7 @@ export function Versions({ detail, textOf, onRestored }: { detail: SnippetDetail
             {problem && <Note>{problem}</Note>}
             <ol>
                 {pager.items.map((v) => (
-                    <Version key={v.version_number} version={v} textOf={textOf} busy={restoring === v.version_number} onRestore={restore} onError={setError} />
+                    <Version key={v.version_number} version={v} live={v.target_hash === live} textOf={textOf} busy={restoring === v.version_number} onRestore={restore} onError={setError} />
                 ))}
             </ol>
             {pager.nextCursor && (
@@ -62,7 +63,7 @@ export function Versions({ detail, textOf, onRestored }: { detail: SnippetDetail
     );
 }
 
-const Version = memo(function Version({ version: v, textOf, busy, onRestore, onError }: { version: HistoryItem; textOf: TextOf; busy: boolean; onRestore: (v: HistoryItem) => void; onError: (message: string) => void }) {
+const Version = memo(function Version({ version: v, live, textOf, busy, onRestore, onError }: { version: HistoryItem; live: boolean; textOf: TextOf; busy: boolean; onRestore: (v: HistoryItem) => void; onError: (message: string) => void }) {
     const { me } = useAuth();
     const [text, setText] = useState<string | null>(null);
     const show = () => void textOf(v.target_hash).then(setText, (e: unknown) => onError(messageOf(e)));
@@ -84,7 +85,7 @@ const Version = memo(function Version({ version: v, textOf, busy, onRestore, onE
                         </p>
                     </div>
                     <span className="ends">
-                        {!v.is_current && <IconButton label={`Restore version ${v.version_number}`} icon={Undo2} busy={busy} onClick={() => onRestore(v)} />}
+                        {!live && <IconButton label={`Restore version ${v.version_number}`} icon={Undo2} busy={busy} onClick={() => onRestore(v)} />}
                         <Menu>
                             {text === null ? (
                                 <MenuItem icon={Eye} onSelect={show}>

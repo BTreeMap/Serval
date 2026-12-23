@@ -20,15 +20,14 @@ export const MAX_PAGE_LIMIT = 50;
 
 /** One immutable entry in a route's append-only version ledger.
  *
- *  `version_number` and `is_current` are computed server-side from the exact
- *  ledger total captured when pagination began, so a badge like `v12` stays
- *  correct regardless of which page happens to be loaded in the browser. */
+ *  `version_number` is computed server-side from the exact ledger total
+ *  captured when pagination began, so it stays correct regardless of which
+ *  page happens to be loaded in the browser. */
 export interface HistoryItem {
     target_hash: string;
     editor_id: string;
     changed_at: string;
     version_number: number;
-    is_current: boolean;
 }
 
 /** The content of one historical version, fetched for previewing. */

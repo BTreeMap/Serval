@@ -131,7 +131,8 @@ Ranked; earlier wins on conflict.
 - Every request goes through `api.ts`. No `fetch` elsewhere. Dashboard never calls Data Plane.
 - Delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
 - Cursor is black box: store, send back, never parse. After create, update or restore: `refresh()` from first page, never patch loaded pages. Revalidation never answered from prefetch cache (`isRevalidation`).
-- `version_number` and `is_current` come from server, never from array position.
+- `version_number` comes from server, never from array position.
+- Restore shows only where text differs from live one (`history[0]`), so row without it = what snippet serves now. No label for it: newest stands first.
 - Only `ApiError` message reaches user (`messageOf`).
 - Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note tone="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted.
 - `lib/template-cost.ts` repeats two server facts: placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`). `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there. It scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
