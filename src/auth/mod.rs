@@ -114,8 +114,7 @@ impl AuthService {
                     settings.audience,
                     settings.jwks_url,
                     settings.jwks_cache_ttl,
-                )
-                .await?;
+                )?;
                 (
                     AuthMode::Oauth,
                     Some(JwtAuth {
@@ -133,8 +132,7 @@ impl AuthService {
                     settings.audience,
                     certs_url,
                     settings.certs_cache_ttl,
-                )
-                .await?;
+                )?;
                 (
                     AuthMode::Cloudflare,
                     Some(JwtAuth {

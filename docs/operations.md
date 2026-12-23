@@ -30,7 +30,9 @@ The image contains one static binary and a CA bundle, and runs as uid 65532 with
 
 In both token modes Serval checks the signature, issuer, audience and expiry of the token against the provider's key set, and refuses a token that lacks one of these claims. Some providers leave the audience out of access tokens; configure them to include the value of `OAUTH_AUDIENCE`. Serval uses the RSA keys in the set and skips elliptic-curve keys, so the provider has to sign with an RSA algorithm such as RS256.
 
-Serval fetches the key set at startup, and does not start without it. It fetches the set again each time its lifetime has passed. If that fails, Serval keeps the keys it has and tries again every 30 seconds. A token that names an unknown key also causes a fetch, but at most one in 30 seconds, so a new key works after at most that time and forged tokens cannot flood the provider.
+Serval fetches the key set at startup and then once per lifetime, an hour by default, which bounds how long a key stays valid after the provider withdrew it. A token that names an unknown key also causes a fetch, but at most one in 30 seconds. So a new key works after at most that time, and forged tokens cannot flood the provider.
+
+An outage of the provider does not stop Serval. It keeps the keys it has, tries again every 30 seconds, and starts without any if it has to: snippet URLs need no provider, and sign-in works once the keys are there.
 
 A user is identified by the `sub` claim alone. The dashboard displays the `email` claim of the caller's own token, which Serval neither stores nor logs.
 
@@ -156,7 +158,7 @@ The compose file sets `DATABASE_URL` and passes every other variable in `.env` t
 | `OAUTH_CLIENT_ID` | required for `oauth` | Client id of the dashboard |
 | `OAUTH_REDIRECT_URI` | required for `oauth` | `https://<dashboard host>/auth/callback` |
 | `OAUTH_SCOPES` | `openid profile email` | Scopes that the dashboard requests |
-| `OAUTH_JWKS_CACHE_TTL_SECS` | `300` | Lifetime of the key set, at least 60 |
+| `OAUTH_JWKS_CACHE_TTL_SECS` | `3600` | Lifetime of the key set, at least 60 |
 | `CLOUDFLARE_TEAM_DOMAIN` | required for `cloudflare` | `https://<team>.cloudflareaccess.com` |
 | `CLOUDFLARE_AUDIENCE` | required for `cloudflare` | AUD tag of the Access application |
-| `CLOUDFLARE_CERTS_CACHE_TTL_SECS` | `86400` | Lifetime of Cloudflare's key set, at least 3600 |
+| `CLOUDFLARE_CERTS_CACHE_TTL_SECS` | `3600` | Lifetime of Cloudflare's key set, at least 60 |

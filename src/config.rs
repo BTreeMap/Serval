@@ -97,7 +97,7 @@ fn load_auth() -> Result<AuthConfig> {
             let redirect_uri = require("OAUTH_REDIRECT_URI")
                 .context("AUTH_MODE=oauth requires OAUTH_REDIRECT_URI")?;
             let jwks_cache_ttl =
-                Duration::from_secs(parse_or("OAUTH_JWKS_CACHE_TTL_SECS", 300)?.max(60));
+                Duration::from_secs(parse_or("OAUTH_JWKS_CACHE_TTL_SECS", 3600)?.max(60));
             Ok(AuthConfig::Oauth(OAuthSettings {
                 issuer,
                 audience,
@@ -115,7 +115,7 @@ fn load_auth() -> Result<AuthConfig> {
                 .context("AUTH_MODE=cloudflare requires CLOUDFLARE_AUDIENCE")?;
             // Access rotates keys slowly.
             let certs_cache_ttl =
-                Duration::from_secs(parse_or("CLOUDFLARE_CERTS_CACHE_TTL_SECS", 86400)?.max(3600));
+                Duration::from_secs(parse_or("CLOUDFLARE_CERTS_CACHE_TTL_SECS", 3600)?.max(60));
             Ok(AuthConfig::Cloudflare(CloudflareSettings {
                 team_domain,
                 audience,
