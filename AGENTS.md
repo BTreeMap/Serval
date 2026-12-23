@@ -12,7 +12,8 @@ Serval = self-hosted snippet delivery. Rust server, React/Vite dashboard embedde
 - Comment = reason code cannot show: outside behavior, order, hazard, stored format, unit, measured cost. Every reader pays for it, and it goes stale unseen: try better name first. Caveman, one line, about ten words. Never restates name, type or next line. No banners. Same for doc comments, unless tool prints them (clap help).
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
-- New or changed environment variable: update `src/config.rs`, table in `docs/operations.md`, `.env.example` together.
+- Setup = `docker-compose.yml` and `.env`, same shape in Lynx, Serval, Eider and Nuthatch. Compose file needs no edit for a setting: it sets `DATABASE_URL`, stops with a reason when required variable is missing, passes all of `.env`. README shows one finished `.env`: secret, address, sign-in, each group with one line of comment above, never beside: `docker run --env-file` takes that for value. No `.env.example`: second copy goes stale.
+- New or changed environment variable: update `src/config.rs` and table in `docs/operations.md` together. Into README only if every deployment needs it.
 
 ## Principles
 
@@ -151,6 +152,7 @@ Ranked; earlier wins on conflict.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-features --all-targets -- -D warnings
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres SERVAL_SERVER_SECRET=$(openssl rand -hex 32) cargo run
 cargo test                                                                 # unit
 cargo test --features integration -- --test-threads=1                      # unit and acceptance, needs Docker
 docker build -t serval:dev . && .github/smoke.sh serval:dev                # image as shipped

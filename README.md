@@ -51,21 +51,24 @@ Open `http://localhost:8080`, paste some text and press Create. Copy its link an
 
 Keep the `.env` file. Serval signs every URL with this secret, so with another one all your URLs stop working.
 
-This first run has no sign-in, so the dashboard answers only on your own machine.
+There is no sign-in yet, so Serval answers only on your own machine.
 
-## Before others use it
+## On your own domain
 
-Add these to `.env`, then run `docker compose up -d` again.
+Put a reverse proxy or a tunnel with HTTPS in front of both ports, and let it reach port 3000 over HTTP/1.1. Then complete `.env` and run `docker compose up -d` again.
 
 ```bash
-DATA_PLANE_PUBLIC_URL=https://text.example.com    # how your links begin
+# From the first start. Never change it: every URL depends on it.
+SERVAL_SERVER_SECRET=<64 hex digits>
 
-AUTH_MODE=cloudflare                              # or oauth
+# Public address of port 3000. Your links begin with it.
+DATA_PLANE_PUBLIC_URL=https://text.example.com
+
+# Sign-in to the dashboard on port 8080.
+AUTH_MODE=cloudflare
 CLOUDFLARE_TEAM_DOMAIN=https://your-team.cloudflareaccess.com
 CLOUDFLARE_AUDIENCE=<Application Audience (AUD) tag>
 ```
-
-Serval speaks plain HTTP. Put a reverse proxy or a tunnel with HTTPS in front of both ports, and let it reach port 3000 over HTTP/1.1.
 
 The [operations guide](docs/operations.md) covers OpenID Connect, admins, caches and every setting.
 
