@@ -9,6 +9,7 @@ import { api, deliveryUrl, type SnippetDetail } from "./api";
 import { useAuth } from "./auth-context";
 import { Composer } from "./Composer";
 import { changesFrom, type Draft } from "./lib/draft";
+import { forget } from "./lib/recent";
 import { messageOfRemote, valueOf } from "./lib/remote-data";
 import { useRemoteQuery } from "./lib/useRemoteQuery";
 import { Page } from "./Page";
@@ -21,9 +22,14 @@ export function Snippet() {
     const { id = "" } = useParams<{ id: string }>();
     const key = prefetchKey.snippetDetail(id);
     // The read after an edit or a restore must not use what a hover fetched before it.
-    const { state, refresh } = useRemoteQuery(key, (signal, isRevalidation) =>
+    const { state, fresh, refresh } = useRemoteQuery(key, (signal, isRevalidation) =>
         isRevalidation ? api.getSnippet(id, {}, signal) : loadPrefetched(key, () => api.getSnippet(id, {}, signal)),
     );
+    // A change moves the snippet to the top of the list, so the list seen before is wrong.
+    const onChanged = useCallback(() => {
+        forget(prefetchKey.snippetsList());
+        return refresh();
+    }, [refresh]);
     const detail = valueOf(state);
     const error = messageOfRemote(state);
     return (
@@ -33,12 +39,12 @@ export function Snippet() {
                     <Note>{error}</Note>
                 </Page>
             )}
-            {detail && <Loaded key={id} detail={detail} refresh={refresh} />}
+            {detail && <Loaded key={id} detail={detail} fresh={fresh} refresh={onChanged} />}
         </>
     );
 }
 
-function Loaded({ detail, refresh }: { detail: SnippetDetail; refresh: () => Promise<void> }) {
+function Loaded({ detail, fresh, refresh }: { detail: SnippetDetail; fresh: boolean; refresh: () => Promise<void> }) {
     const { id } = detail;
     const { me } = useAuth();
     const navigate = useNavigate();
@@ -82,7 +88,8 @@ function Loaded({ detail, refresh }: { detail: SnippetDetail; refresh: () => Pro
         return (
             <Page back={`/s/${id}`}>
                 {textError && <Note>{textError}</Note>}
-                {start && <Composer start={start} action="Save" onSave={save} onCancel={show} />}
+                {/* Saving over a remembered text could undo what someone else wrote since. */}
+                {start && fresh && <Composer start={start} action="Save" onSave={save} onCancel={show} />}
             </Page>
         );
     }

@@ -118,7 +118,7 @@ Ranked; earlier wins on conflict.
 
 ## Dashboard
 
-- `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `remote-data.ts` (`loading | success | failure`, failure keeps last good value), `pagination.ts`, `useRemoteQuery.ts`, `useCursorPager.ts`, `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
+- `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `remote-data.ts` (`loading | success | failure`, failure keeps last good value), `recent.ts` (what tab read lately, bounded, emptied by sign-out), `pagination.ts`, `useRemoteQuery.ts`, `useCursorPager.ts`, `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
 - Look and small controls = `frontend/src/kit/`, same files as in Lynx and Eider. Read its `README.md` before any screen work. Change there = same change in all three. App's own CSS (`src/index.css`) stays tiny: new class only when kit has none. No Tailwind, no web font, no second icon set.
 - Import kit through `#kit/` (`imports` in `package.json`).
 - Icon = kind of snippet, from content type, else extension in title, else plain text (`lib/kinds.ts`). Nothing stored for it. Tone = which snippet, from its id.
@@ -132,6 +132,7 @@ Ranked; earlier wins on conflict.
 - Delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
 - Cursor is black box: store, send back, never parse. After create, update or restore: `refresh()` from first page, never patch loaded pages. Revalidation never answered from prefetch cache (`isRevalidation`).
 - `version_number` comes from server, never from array position.
+- Screen seen before shows remembered value at once (`useRemoteQuery` + `recent.ts`) and reads it again. Remembered = to look at, not to edit: `Edit` waits for `fresh`, else save undoes text written elsewhere since. Change that reorders list = `forget` list.
 - Restore shows only where text differs from live one (`history[0]`), so row without it = what snippet serves now. No label for it: newest stands first.
 - Only `ApiError` message reaches user (`messageOf`).
 - Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note tone="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted.

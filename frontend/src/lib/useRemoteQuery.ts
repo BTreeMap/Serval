@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { recall, remember } from "./recent";
 import { LOADING, failure, success, valueOf, type RemoteData } from "./remote-data";
 import { messageOf } from "./errors";
 
 /** A keyed remote read, plus a way to re-run it. */
 export interface RemoteQuery<T> {
     readonly state: RemoteData<T>;
+    /** Whether the value was read for this screen. One remembered from an earlier
+     *  screen is good to look at while it is read again, but not to edit. */
+    readonly fresh: boolean;
     /** Re-run the read *without* discarding the value already on screen, so a
      *  post-mutation refetch updates in place instead of flashing a spinner.
      *
@@ -37,7 +41,8 @@ function drain(waiters: { current: (() => void)[] }): void {
  *  Two properties are structural rather than defensive:
  *
  *  - **`loading` is derived, never stored.** It is `settlement.key !== key` — the
- *    absence of an answer for the current question. Nothing sets it, so it cannot
+ *    absence of an answer for the current question — with no earlier answer to
+ *    show meanwhile. Nothing sets it, so it cannot
  *    disagree with the data beside it, and there is no synchronous state write in
  *    an effect for `react-hooks/set-state-in-effect` to object to.
  *  - **A stale response cannot land.** The effect's cleanup aborts the previous
@@ -82,7 +87,7 @@ export function useRemoteQuery<T>(
                     return;
                 }
                 answeredKey.current = key;
-                setSettlement({ key, data: success(value) });
+                setSettlement({ key, data: success(remember(key, value)) });
                 drain(waiters);
             },
             (error: unknown) => {
@@ -97,7 +102,7 @@ export function useRemoteQuery<T>(
                     key,
                     data: failure(
                         messageOf(error),
-                        prev !== null && prev.key === key ? valueOf(prev.data) : null,
+                        prev !== null && prev.key === key ? valueOf(prev.data) : (recall<T>(key) ?? null),
                     ),
                 }));
                 drain(waiters);
@@ -115,8 +120,11 @@ export function useRemoteQuery<T>(
         [],
     );
 
-    const state: RemoteData<T> =
-        settlement !== null && settlement.key === key ? settlement.data : LOADING;
+    const before = useMemo<RemoteData<T>>(() => {
+        const value = recall<T>(key);
+        return value === undefined ? LOADING : success(value);
+    }, [key]);
+    const settled = settlement !== null && settlement.key === key;
 
-    return { state, refresh };
+    return { state: settled ? settlement.data : before, fresh: settled && settlement.data.tag === "success", refresh };
 }

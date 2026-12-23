@@ -1,4 +1,5 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { useLayoutEffect } from "react";
+import { Navigate, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import { AuthProvider } from "./AuthProvider";
 import { useAuth } from "./auth-context";
 import { Home } from "./Home";
@@ -7,6 +8,13 @@ import { SignIn } from "./SignIn";
 import { Snippet } from "./Snippet";
 
 export function App() {
+    // A new page starts at its top. The browser keeps the place of one that Back or Forward returns to.
+    const { key } = useLocation();
+    const returning = useNavigationType() === "POP";
+    useLayoutEffect(() => {
+        if (!returning) window.scrollTo(0, 0);
+    }, [key, returning]);
+
     return (
         <AuthProvider>
             <Routes>

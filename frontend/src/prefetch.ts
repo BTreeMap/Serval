@@ -6,15 +6,11 @@
 // Control Plane read.
 //
 // API JSON is not HTTP-cacheable, so a bare network prefetch would be wasted.
-// Instead the in-flight promise is stashed in a tiny module-level cache keyed
-// by an opaque string that the destination view consumes on mount, turning the
-// usual loading spinner into an already-resolved response.
-//
-// The cache is plain in-memory JS state (a module-level Map) — it uses no
-// storage API, so a full browser refresh tears down the runtime, re-runs this
-// module, and the cache comes back empty. Nothing here survives a reload.
+// Instead the in-flight promise is kept in `lib/recent.ts`, where the destination
+// view takes it on mount. An answer that came in time is there for its first paint.
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { forget, recall, remember } from "./lib/recent";
 
 /** Tunable knobs for the prefetch layer. Centralised here so future tuning is a
  *  one-line change; per-call overrides are still accepted via `useHoverPrefetch`. */
@@ -52,30 +48,15 @@ export const prefetchKey = {
 } as const;
 
 interface Entry {
-    promise: Promise<unknown>;
-    createdAt: number;
+    readonly promise: Promise<unknown>;
+    readonly createdAt: number;
 }
 
-const cache = new Map<string, Entry>();
+const ahead = (key: string) => `ahead:${key}`;
 
-function isFresh(entry: Entry | undefined, ttlMs: number): entry is Entry {
-    return entry !== undefined && Date.now() - entry.createdAt < ttlMs;
-}
-
-/** Drop entries past their TTL.
- *
- *  A warmed entry is deleted when consumed, but a link that is hovered and never
- *  clicked leaves one behind — and `snippet:<id>` keys are unbounded, so a long
- *  session spent scrolling the list would retain a response per row for as long
- *  as the tab lives. Sweeping on insert bounds the cache to the entries created
- *  within one TTL window, which is a handful. */
-function sweepExpired(ttlMs: number): void {
-    const now = Date.now();
-    for (const [key, entry] of cache) {
-        if (now - entry.createdAt >= ttlMs) {
-            cache.delete(key);
-        }
-    }
+function freshEntry(key: string, ttlMs: number): Entry | undefined {
+    const entry = recall<Entry>(ahead(key));
+    return entry && Date.now() - entry.createdAt < ttlMs ? entry : undefined;
 }
 
 /** Warm the cache for `key` by invoking `loader`. Idempotent and best-effort:
@@ -86,16 +67,15 @@ export function prefetch(
     loader: () => Promise<unknown>,
     ttlMs: number = PREFETCH_DEFAULTS.ttlMs,
 ): void {
-    if (isFresh(cache.get(key), ttlMs)) {
+    if (freshEntry(key, ttlMs)) {
         return;
     }
-    sweepExpired(ttlMs);
     const promise = loader();
-    // Swallow rejections here so an unclicked prefetch never surfaces an
-    // unhandled rejection; drop the entry so navigation retries against the
-    // network rather than replaying the failure.
-    promise.catch(() => cache.delete(key));
-    cache.set(key, { promise, createdAt: Date.now() });
+    remember(ahead(key), { promise, createdAt: Date.now() });
+    promise.then(
+        (value) => remember(key, value),
+        () => forget(ahead(key)),
+    );
 }
 
 /** Resolve `key`, preferring a fresh prefetched response and falling back to
@@ -106,9 +86,9 @@ export async function loadPrefetched<T>(
     loader: () => Promise<T>,
     ttlMs: number = PREFETCH_DEFAULTS.ttlMs,
 ): Promise<T> {
-    const entry = cache.get(key);
-    cache.delete(key);
-    if (!isFresh(entry, ttlMs)) {
+    const entry = freshEntry(key, ttlMs);
+    forget(ahead(key));
+    if (!entry) {
         return loader();
     }
     try {
