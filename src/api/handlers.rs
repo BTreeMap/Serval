@@ -171,6 +171,8 @@ pub struct VersionContent {
 #[derive(Debug, Serialize)]
 pub struct MeResponse {
     pub user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
     pub is_admin: bool,
 }
 
@@ -220,6 +222,7 @@ pub async fn auth_info(State(state): State<ControlState>) -> Json<AuthInfoRespon
 pub async fn me(caller: Caller) -> Json<MeResponse> {
     Json(MeResponse {
         user_id: caller.user_id,
+        email: caller.email,
         is_admin: caller.is_admin,
     })
 }
@@ -309,7 +312,7 @@ pub async fn create_snippet(
         // A random alias collided with an existing id — vanishingly unlikely.
         // Surface it so the client can simply retry.
         return Err(ApiError::Conflict(
-            "alias id collision, please retry".to_owned(),
+            "Serval could not create the link. Try again.".to_owned(),
         ));
     }
 
@@ -602,7 +605,7 @@ pub async fn restore_snippet(
     .await?;
     if !restored {
         return Err(ApiError::BadRequest(
-            "target_hash is not a version of this snippet".to_owned(),
+            "This version belongs to another snippet. Reload the page and try again.".to_owned(),
         ));
     }
 
@@ -638,7 +641,7 @@ fn normalize_annotation(
                 Ok(None)
             } else if trimmed.len() > max_len {
                 Err(ApiError::BadRequest(format!(
-                    "{field} exceeds {max_len} characters"
+                    "The {field} is longer than {max_len} bytes. Shorten it."
                 )))
             } else {
                 Ok(Some(trimmed))
@@ -657,12 +660,12 @@ fn normalize_content_type(requested: Option<String>) -> Result<String, ApiError>
 
     if value.len() > MAX_CONTENT_TYPE_LEN {
         return Err(ApiError::BadRequest(format!(
-            "content_type exceeds {MAX_CONTENT_TYPE_LEN} characters"
+            "The content type is longer than {MAX_CONTENT_TYPE_LEN} bytes. Shorten it."
         )));
     }
     if HeaderValue::from_str(&value).is_err() {
         return Err(ApiError::BadRequest(
-            "content_type is not a valid header value".to_owned(),
+            "Enter a content type, like text/plain.".to_owned(),
         ));
     }
     Ok(value)
@@ -703,12 +706,14 @@ mod tests {
     fn authorize_allows_owner_and_admin() {
         let owner = Caller {
             user_id: "u1".to_owned(),
+            email: None,
             is_admin: false,
         };
         assert!(authorize_write(&owner, Some("u1")).is_ok());
 
         let admin = Caller {
             user_id: "root".to_owned(),
+            email: None,
             is_admin: true,
         };
         assert!(authorize_write(&admin, Some("someone-else")).is_ok());
@@ -718,6 +723,7 @@ mod tests {
     fn authorize_rejects_other_user() {
         let other = Caller {
             user_id: "u2".to_owned(),
+            email: None,
             is_admin: false,
         };
         assert!(matches!(

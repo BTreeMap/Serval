@@ -421,6 +421,7 @@ struct OAuthHarness {
     control_base: String,
     client: reqwest::Client,
     repo: Repository,
+    pool: sqlx::PgPool,
     jwt_secret: Vec<u8>,
     kid: String,
     issuer: String,
@@ -482,6 +483,7 @@ impl OAuthHarness {
             control_base,
             client: reqwest::Client::new(),
             repo,
+            pool,
             jwt_secret,
             kid,
             issuer,
@@ -498,14 +500,14 @@ impl OAuthHarness {
     /// Mint a JWT for `sub` with an explicit expiry, for testing the expired-
     /// token boundary.
     fn token_with_exp(&self, sub: &str, exp: chrono::DateTime<chrono::Utc>) -> String {
+        self.sign(json!({ "sub": sub, "exp": exp.timestamp() }))
+    }
+
+    fn sign(&self, mut claims: Value) -> String {
         let mut header = Header::new(Algorithm::HS256);
         header.kid = Some(self.kid.clone());
-        let claims = json!({
-            "sub": sub,
-            "iss": self.issuer,
-            "aud": self.audience,
-            "exp": exp.timestamp(),
-        });
+        claims["iss"] = json!(self.issuer);
+        claims["aud"] = json!(self.audience);
         encode(
             &header,
             &claims,
@@ -2012,4 +2014,49 @@ async fn repeated_query_params_use_the_last_value() {
         body, "second",
         "a duplicated query key must resolve deterministically to the last value"
     );
+}
+
+/// The dashboard shows the email of the token. The database, dumped whole, has
+/// never seen it.
+#[tokio::test]
+async fn email_is_shown_and_never_stored() {
+    let h = OAuthHarness::start().await;
+    let exp = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp();
+    let named = h.sign(json!({ "sub": "user-ann", "email": "ann@example.com", "exp": exp }));
+    let get = |token: String| {
+        let request = h.client.get(format!("{}/api/me", h.control_base));
+        async move {
+            let response = request.bearer_auth(token).send().await.expect("me");
+            response.json::<Value>().await.expect("me json")
+        }
+    };
+
+    let expected = json!({ "user_id": "user-ann", "email": "ann@example.com", "is_admin": false });
+    assert_eq!(get(named.clone()).await, expected);
+    let unnamed = json!({ "user_id": "user-ann", "is_admin": false });
+    assert_eq!(get(h.token("user-ann")).await, unnamed);
+
+    let created = h
+        .client
+        .post(format!("{}/api/snippets", h.control_base))
+        .bearer_auth(named)
+        .json(&json!({ "content": "hello" }))
+        .send()
+        .await
+        .expect("create");
+    assert!(created.status().is_success());
+
+    for table in ["users", "routes", "content_blocks", "pointer_history"] {
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT t::text FROM {table} t"
+        )))
+        .fetch_all(&h.pool)
+        .await
+        .expect(table);
+        assert!(!rows.is_empty(), "{table}");
+        assert!(
+            !rows.iter().any(|row| row.contains("ann@example")),
+            "{table}: {rows:?}"
+        );
+    }
 }

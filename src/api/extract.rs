@@ -16,6 +16,8 @@ use crate::state::ControlState;
 #[derive(Debug, Clone)]
 pub struct Caller {
     pub user_id: String,
+    /// From the token, for display only: never an identity, never stored.
+    pub email: Option<String>,
     pub is_admin: bool,
 }
 
@@ -46,6 +48,7 @@ impl FromRequestParts<ControlState> for Caller {
 
         Ok(Caller {
             user_id: identity.user_id,
+            email: identity.email,
             is_admin,
         })
     }

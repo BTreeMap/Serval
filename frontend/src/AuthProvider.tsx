@@ -7,20 +7,11 @@ const TOKEN_KEY = "serval.token";
 
 const EMPTY_SESSION: Session = Object.freeze({ me: null, mode: null, oauthConfig: null });
 
-/** Provides authentication state, persisting the bearer token across reloads.
+/** Provides authentication state, keeping the bearer token across reloads.
  *
- * When the backend runs with `AUTH_MODE=none` the `/api/me` probe succeeds
- * without a token (the dev superuser), so the dashboard is immediately usable.
- * Under `AUTH_MODE=cloudflare` the probe also succeeds with no token: Cloudflare
- * Access injects the identity header at the edge, so no token-paste step is
- * needed. The mode is fetched up front so the sign-in screen — shown only when
- * the probe fails — can present the right guidance.
- *
- * The probe's results used to be four `useState` cells written one after
- * another, so a render could observe half a probe. They are now one value
- * committed once, and `loading` is *derived* from whether the newest probe has
- * settled rather than stored beside it — which is also why this file no longer
- * needs to silence `react-hooks/set-state-in-effect`. */
+ *  One probe answers everything: with `AUTH_MODE=none`, and behind Cloudflare
+ *  Access, it succeeds without a token. Its result is committed as one value,
+ *  and `loading` is derived from whether the newest probe has settled. */
 export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [epoch, setEpoch] = useState(0);
     const [settled, setSettled] = useState<{ epoch: number; session: Session } | null>(null);
@@ -104,7 +95,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             return;
         }
         if (!oauthConfig) {
-            throw new Error("OAuth is not configured on this deployment.");
+            throw new Error("This server has no OAuth settings. Ask the person who runs it to add them.");
         }
         await beginAuthorizationFlow(oauthConfig);
     }, [mode, oauthConfig]);
@@ -112,7 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const completeOAuthLogin = useCallback(
         async (code: string, state: string) => {
             if (!oauthConfig) {
-                throw new Error("OAuth is not configured on this deployment.");
+                throw new Error("This server has no OAuth settings. Ask the person who runs it to add them.");
             }
             const tokenResponse = await completeAuthorizationFlow({
                 code,
@@ -132,9 +123,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
     }, []);
 
-    // Memoized: the context value is the identity every consumer compares
-    // against, so rebuilding it on each render re-rendered every consumer
-    // whether or not the session had actually changed.
+    // Memoized: every consumer re-renders when this object changes.
     const value = useMemo<AuthState>(
         () => ({
             me,

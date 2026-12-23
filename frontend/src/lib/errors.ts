@@ -6,9 +6,7 @@ import { ApiError } from "./api-error.ts";
  *
  *  Only an `ApiError` carries a message the Control Plane intended a human to
  *  read; anything else (a `TypeError` from a dropped connection, a parse
- *  failure) would leak runtime vocabulary into the UI, so it collapses to one
- *  neutral sentence. This is the single definition — previously three call
- *  sites each carried their own copy and one of them differed. */
+ *  failure) means that no usable answer came. */
 export function messageOf(err: unknown): string {
-    return err instanceof ApiError ? err.message : "Something went wrong. Please try again.";
+    return err instanceof ApiError ? err.message : "Serval did not answer. Try again.";
 }

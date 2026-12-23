@@ -3,6 +3,7 @@
 // live in exactly one place — components never touch `fetch` directly.
 
 import { ApiError } from "./lib/api-error";
+import { normalizeNewlines, type UpdateRequest } from "./lib/draft";
 
 /** A snippet route as returned by create/update. */
 export interface SnippetResponse {
@@ -86,6 +87,8 @@ export interface SnippetSummary {
 /** The authenticated caller and their locally-managed admin role. */
 export interface Me {
     user_id: string;
+    /** From the sign-in token, when it names one. For display only. */
+    email?: string;
     is_admin: boolean;
 }
 
@@ -131,17 +134,6 @@ export interface OidcTokenResponse {
 /** Payload for minting a new snippet. */
 export interface CreateRequest {
     content: string;
-    content_type?: string;
-    title?: string;
-    description?: string;
-}
-
-/** Payload for a partial snippet update: repoint at new `content`, change the
- *  stored `content_type`, update `title`/`description`, or any combination.
- *  At least one field must be present. Send an empty string for `title` or
- *  `description` to clear them. */
-export interface UpdateRequest {
-    content?: string;
     content_type?: string;
     title?: string;
     description?: string;
@@ -206,14 +198,9 @@ async function extractError(response: Response): Promise<string> {
             return body.error;
         }
     } catch {
-        // Fall through to the status text below.
+        // Not JSON: a proxy answered, not Serval.
     }
-    return response.statusText || `request failed with status ${response.status}`;
-}
-
-/** Coerce all carriage returns and CRLF pairs to a standard LF newline. */
-function normalizeNewlines(text: string): string {
-    return text.replace(/\r\n|\r/g, "\n");
+    return `Serval answered with an error (HTTP ${response.status}). Try again.`;
 }
 
 /** Build a `?limit=&cursor=` query string from pagination params, omitting
