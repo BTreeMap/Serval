@@ -37,6 +37,8 @@ fn main() {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=SERVAL_SKIP_FRONTEND_BUILD");
+    // sqlx::migrate! embeds migrations at compile time.
+    println!("cargo:rerun-if-changed=migrations");
 
     let skip = std::env::var_os("SERVAL_SKIP_FRONTEND_BUILD").is_some();
 

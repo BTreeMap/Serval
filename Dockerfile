@@ -16,6 +16,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
 RUN rustup target add "$(uname -m)-unknown-linux-musl"
 COPY src ./src
 COPY benches ./benches
+COPY migrations ./migrations
 COPY --from=frontend /app/frontend/dist ./frontend/dist
 ENV SERVAL_SKIP_FRONTEND_BUILD=1
 # The runtime image holds only a static binary and the CA roots for fetching sign-in keys.
