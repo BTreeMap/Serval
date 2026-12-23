@@ -46,3 +46,13 @@ test("every local asset index.html declares is actually present", () => {
         assert.ok(read(`public${asset}`).length > 0, `${asset} is declared but missing`);
     }
 });
+
+test("the drawn face is the icon", () => {
+    const face = read("src/face.tsx");
+    const icon = read(FAVICON);
+    const paths = [...face.matchAll(/ d="([^"]+)"/g)].map(([, d]) => d);
+    const eyes = [...face.matchAll(/\[([\d.]+), ([\d.]+)\]/g)];
+    assert.ok(paths.length > 0 && eyes.length > 0);
+    for (const d of paths) assert.ok(icon.includes(`d="${d}"`), d);
+    for (const [, x, y] of eyes) assert.ok(icon.includes(`cx="${x}" cy="${y}"`), `${x} ${y}`);
+});

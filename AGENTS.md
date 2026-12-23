@@ -99,7 +99,7 @@ Ranked; earlier wins on conflict.
 - Must stay green whatever else changes: `cross_thread_invalidation`, `tolerant_rendering`, `content_addressed_delivery`, `infinite_ledger` (100 edits = 101 rows), `forged_ids_are_rejected_by_the_data_plane`.
 - Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. CI runs it on `x86_64-unknown-linux-musl`, the build the image ships. Thresholds = `PERF_*` variables; canonical set in `performance-harness.yml`. Report: `target/performance-harness-report.json`.
 - Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`. Built on glibc target: pprof on static musl unwinds almost no frames.
-- Frontend tests run under `node --test` through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts` cover pure core; `src/public-assets.test.ts` checks files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
+- Frontend tests run under `node --test` through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts`, `src/kit/*.test.ts` cover pure core; `src/public-assets.test.ts` checks files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
 - New assertion: reintroduce defect, see test fail, then keep it.
 - `docker-publish.yml` runs `.github/smoke.sh` on each built image before push: read-only root, no capabilities, create through Control Plane, fetch from Data Plane. It follows green `Quality Gate` on `main` only.
 - `npm run verify` = lint, test, build. Only way workflows and `Dockerfile` produce `frontend/dist`. No bare `npm run build` there.
@@ -118,14 +118,20 @@ Ranked; earlier wins on conflict.
 
 ## Dashboard
 
-- `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `remote-data.ts` (`loading | success | failure`, failure keeps last good value), `pagination.ts`, `useRemoteQuery.ts`, `useCursorPager.ts`, `useInlineEdit.ts`, `errors.ts`, `format.ts`.
+- `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `remote-data.ts` (`loading | success | failure`, failure keeps last good value), `pagination.ts`, `useRemoteQuery.ts`, `useCursorPager.ts`, `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
+- Look and small controls = `frontend/src/kit/`, same files as in Lynx and Eider. Read its `README.md` before any screen work. Change there = same change in all three. App's own CSS (`src/index.css`) stays tiny: new class only when kit has none. No Tailwind, no web font, no second icon set.
+- Import kit through `#kit/` (`imports` in `package.json`).
+- Icon = kind of snippet, from content type, else extension in title, else plain text (`lib/kinds.ts`). Nothing stored for it. Tone = which snippet, from its id.
+- `Composer` = one form for new snippet and edit. Edit sends changed fields only (`changesFrom`): same text sent again = needless version.
+- User shows as email from `/api/me` for self, first 8 characters of id for others. Full id always copyable (`UserId`, menus).
+- `src/face.tsx` and `public/favicon.svg` hold same shapes; test compares them.
 - Derive, never store what render can compute. `react-hooks` lint complaint = change state shape; no `eslint-disable`.
 - Every request goes through `api.ts`. No `fetch` elsewhere. Dashboard never calls Data Plane.
 - Delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
 - Cursor is black box: store, send back, never parse. After create, update or restore: `refresh()` from first page, never patch loaded pages. Revalidation never answered from prefetch cache (`isRevalidation`).
 - `version_number` and `is_current` come from server, never from array position.
 - Only `ApiError` message reaches user (`messageOf`).
-- `TemplateAdvice` = advice, not validation: key repeated 64 times or more gets notice, submit unchanged. Server accepts any template. Notice sits after form so no control moves; numbers stay out of live region.
+- Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note tone="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted.
 - `lib/template-cost.ts` repeats two server facts: placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`). `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there. It scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
 - Visible text: plain words, name who does what, give number with its condition. Say `link`, not delivery URL. Error says what failed, then what to do next. No em or en dash, no `(s)` plural.
 - No client-side tracking.
@@ -162,7 +168,8 @@ cd frontend && npm ci && npm run verify                                    # lin
 | `src/auth/` | Auth modes, token validation, key set cache |
 | `tests/`, `benches/` | Acceptance suite, performance harness, CPU-per-request benchmark |
 | `frontend/src/lib/` | Pure core |
-| `frontend/src/` | API client, sign-in, screens, `ui/` components |
+| `frontend/src/kit/` | Look shared with Lynx and Eider |
+| `frontend/src/` | API client, sign-in, screens |
 | `.github/skills` | Submodule of [BTreeMap/SKILLs](https://github.com/BTreeMap/SKILLs), read-only here; `.claude/skills` links to it; `sync-skills.yml` advances it |
 
 ## Commits
