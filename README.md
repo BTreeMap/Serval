@@ -6,8 +6,8 @@ A self-hosted server for config and text files at stable URLs, with `{{placehold
 
 <p>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.webp">
-  <img src="docs/light.webp" width="820" alt="Two screens of the dashboard: a list of snippets with a field to write a new one, and one snippet with its text and its versions">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screens-dark.webp">
+  <img src="docs/screens-light.webp" width="820" alt="Two screens of the dashboard: a list of snippets with a field to write a new one, and one snippet with its text and its versions">
 </picture>
 </p>
 
@@ -67,7 +67,7 @@ CLOUDFLARE_AUDIENCE=<Application Audience (AUD) tag>
 
 Serval speaks plain HTTP. Put a reverse proxy or a tunnel with HTTPS in front of both ports, and let it reach port 3000 over HTTP/1.1.
 
-[Running Serval](docs/running.md) covers OpenID Connect, admins, caches and every setting.
+The [operations guide](docs/operations.md) covers OpenID Connect, admins, caches and every setting.
 
 ## What to expect
 
@@ -79,7 +79,7 @@ Serval speaks plain HTTP. Put a reverse proxy or a tunnel with HTTPS in front of
 
 ## Backups and upgrades
 
-Back up the PostgreSQL database and the `.env` file together. One is no use without the other. [Running Serval](docs/running.md#backups) has the commands.
+Back up the PostgreSQL database and the `.env` file together. One is no use without the other. The [operations guide](docs/operations.md#backup-and-recovery) has the commands.
 
 To upgrade, run `docker compose pull` and `docker compose up -d`. Serval updates its tables when it starts. The compose file runs `latest`, the newest version on the main branch and the one this page describes. To stay on a [release](https://github.com/BTreeMap/Serval/releases), set `SERVAL_IMAGE_TAG` in `.env` and follow the README of that release, because its settings may differ.
 

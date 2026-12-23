@@ -1,43 +1,80 @@
 # Serval API
 
-Write snippets through the JSON API on port 8080, and read them from port 3000.
+The control plane (port 8080) offers a JSON API to write and inspect snippets, and the data plane (port 3000) serves them. [operations.md](operations.md) describes authentication, ids and caching.
 
-The API needs the same sign-in as the dashboard. With `AUTH_MODE=oauth`, send the token as `Authorization: Bearer <token>`.
+## Conventions
 
-## Write
+Every endpoint under `/api` except `/api/auth-info` needs the credential of the configured `AUTH_MODE`. With `oauth`, send the token as `Authorization: Bearer <token>`. The API sends no CORS headers, so browsers allow calls from its own origin only.
+
+Requests and responses are JSON, and timestamps are RFC 3339. An error has the form `{"error": "<message>"}`, except that a body Serval cannot decode is refused with a message in plain text.
+
+| Status | Meaning |
+|---|---|
+| 400 | A malformed id, field, limit or cursor |
+| 401 | A missing or invalid credential |
+| 403 | The caller is neither the owner nor an admin |
+| 404 | No such snippet or version |
+| 413 | The body is larger than 2 MiB |
+| 415, 422 | The body is not declared as JSON, or lacks a field |
+
+Lists return pages of up to `limit` entries, newest first, where `limit` is 1 to 50 and defaults to 50. A page that has a successor comes with an opaque, signed cursor, which the client sends back as `cursor` to get the next one.
+
+## Control plane
+
+| Method and path | Effect |
+|---|---|
+| `GET /api/auth-info` | The authentication mode and the public settings that the dashboard needs |
+| `GET /api/me` | The caller's `user_id` and `is_admin`, and the `email` in the token if there is one |
+| `GET /api/snippets` | The caller's snippets, by time of last change |
+| `POST /api/snippets` | Creates a snippet and returns 201 with its `id` |
+| `GET /api/snippets/{id}` | Metadata and the newest page of versions |
+| `PATCH /api/snippets/{id}` | Changes the fields that are present |
+| `GET /api/snippets/{id}/history` | Older versions |
+| `GET /api/snippets/{id}/versions/{hash}` | The text of one version |
+| `POST /api/snippets/{id}/restore` | Makes an earlier version current |
+
+A snippet has a `content` and, optionally, a `title`, a `description` and a `content_type`, which defaults to `text/plain; charset=utf-8`. An empty string clears a title or a description.
+
+A `PATCH` is atomic: either every field in it is saved or none. It adds a version when it includes `content`, even if the text is unchanged, and adds none when it changes only the other fields. A restore also adds a version, which points to the earlier text, so the history stays complete. When either call returns, the data plane already serves the new state.
 
 ```bash
-# Create a snippet. The answer has its id.
-curl -s -X POST http://localhost:8080/api/snippets \
-  -H 'content-type: application/json' \
-  -d '{"title":"greeting","content":"Hello {{name}} on {{port}}"}'
+# Create a snippet. The response has its id.
+curl -X POST http://localhost:8080/api/snippets \
+  -H 'Content-Type: application/json' \
+  -d '{"title": "greeting", "content": "Hello {{name}} on {{port}}"}'
 
-# Publish a new version. The next request for it gets this one.
-curl -s -X PATCH http://localhost:8080/api/snippets/<id> \
-  -H 'content-type: application/json' \
-  -d '{"content":"Goodbye {{name}}"}'
+# Publish a new version.
+curl -X PATCH http://localhost:8080/api/snippets/<id> \
+  -H 'Content-Type: application/json' \
+  -d '{"content": "Goodbye {{name}}"}'
 
-# Read the snippet and its newest versions.
-curl -s http://localhost:8080/api/snippets/<id>
+# List its versions. Each has a target_hash.
+curl http://localhost:8080/api/snippets/<id>
 
-# Go back to an earlier version, by the target_hash in its history.
-curl -s -X POST http://localhost:8080/api/snippets/<id>/restore \
-  -H 'content-type: application/json' \
-  -d '{"target_hash":"<hash>"}'
+# Return to the first one.
+curl -X POST http://localhost:8080/api/snippets/<id>/restore \
+  -H 'Content-Type: application/json' \
+  -d '{"target_hash": "<hash>"}'
 ```
 
-- A snippet can have a `title`, a `description` and a `content_type`. Send them with `POST` or `PATCH`. A change to these makes no new version.
-- `GET /api/snippets` lists your snippets, the latest changed first, and `GET /api/snippets/<id>/history` lists older versions. A page has up to 50. Send its `next_cursor` back as `?cursor=` for the next one.
-- A request can have up to 2 MB.
-
-## Read
+## Data plane
 
 ```bash
 curl 'http://localhost:3000/<id>?name=world&port=8080'
 # Hello world on 8080
 ```
 
-- The names of placeholders are letters, digits and underscores. If the query repeats a name, the last value counts. A placeholder without a value stays as it is written.
-- Values are URL-decoded and go into the text without escaping.
-- Add a file name to choose the content type: `/<id>/config.yaml` is sent as YAML. Only the ending of the name matters.
-- `/<hash>`, with the `target_hash` of a version, always returns that version.
+`GET /<id>` returns the current version of a snippet, and `GET /<hash>`, with the `target_hash` of a version, returns exactly that version. Both also accept `HEAD`, and neither needs a credential.
+
+A placeholder is `{{name}}`, where the name consists of ASCII letters, digits and underscores. Serval substitutes the URL-decoded value of the query parameter with that name, without escaping it. If a parameter occurs more than once, the last value counts, and a placeholder without a parameter stays in the text as written.
+
+A file name may follow the id, as in `/<id>/config.yaml`. Its extension then determines the `Content-Type`; the name has no other effect.
+
+| Status | Meaning |
+|---|---|
+| 200 | The rendered text, with a strong `ETag` |
+| 304 | `If-None-Match` matches the current state |
+| 400 | The request has a body or is not valid HTTP/1.1 |
+| 404 | The id is unknown or its signature is invalid |
+| 405 | A method other than `GET` and `HEAD` |
+| 431 | More than 16 KiB of request line and headers, or more than 64 headers |
