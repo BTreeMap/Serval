@@ -44,6 +44,7 @@ Ranked; earlier wins on conflict.
   - Route id prefix = 32 CSPRNG bytes.
 - Placeholder grammar `{{[a-zA-Z0-9_]+}}` is contract with stored templates. Key absent from query stays literal. Repeated query key: last value wins.
 - ETag key (`"serval delivery etag v1"`) and cursor key (`"serval pagination cursor mac v1"`) protect transient values; changing them breaks no stored data.
+- Input: take all that standard allows, and some drift: longer, padded, other case. Refuse only what no honest client sends, such as NUL, which PostgreSQL text cannot hold: 4xx before query, never 500. Output: exactly as standard says.
 
 ## 2. Data Plane serves only verified ids, never stale content
 

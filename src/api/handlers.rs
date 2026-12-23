@@ -232,6 +232,7 @@ pub async fn create_snippet(
     let content_type = normalize_content_type(req.content_type)?;
     let title = normalize_annotation(req.title, "title", MAX_TITLE_LEN)?;
     let description = normalize_annotation(req.description, "description", MAX_DESCRIPTION_LEN)?;
+    refuse_nul(&req.content, "text")?;
 
     let hash = ContentHash::from_signed(state.signer.content_id(&req.content));
     let id = RouteId::from_signed(state.signer.random_id());
@@ -313,8 +314,11 @@ pub async fn update_snippet(
         .description
         .map(|raw| normalize_annotation(Some(raw), "description", MAX_DESCRIPTION_LEN))
         .transpose()?;
-
     let content = req.content;
+    if let Some(content) = &content {
+        refuse_nul(content, "text")?;
+    }
+
     let annotations = finish(async move {
         let hash = content
             .as_deref()
@@ -542,6 +546,16 @@ fn authorize_write(caller: &Caller, owner_id: Option<&str>) -> Result<(), ApiErr
     }
 }
 
+/// PostgreSQL text holds every character but this one.
+fn refuse_nul(text: &str, field: &str) -> Result<(), ApiError> {
+    if text.contains('\0') {
+        return Err(ApiError::BadRequest(format!(
+            "The {field} contains a NUL character. Remove it."
+        )));
+    }
+    Ok(())
+}
+
 fn normalize_annotation(
     value: Option<String>,
     field: &str,
@@ -558,6 +572,7 @@ fn normalize_annotation(
                     "The {field} is longer than {max_len} bytes. Shorten it."
                 )))
             } else {
+                refuse_nul(&trimmed, field)?;
                 Ok(Some(trimmed))
             }
         }
