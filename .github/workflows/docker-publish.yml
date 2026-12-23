@@ -1,7 +1,6 @@
 name: Docker Publish
 
-# latest: each commit on main that passed the Quality Gate.
-# stable and X.Y.Z: each v* tag.
+# latest = commit on main that passed Quality Gate. stable, X.Y.Z = v* tag.
 on:
   workflow_run:
     workflows: ["Quality Gate"]
@@ -17,12 +16,10 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  # Each platform builds on its own runner, is run once against PostgreSQL,
-  # and is pushed by digest. The merge job joins the digests under the tags.
+  # Pushed by digest per platform, joined under tags by merge job.
   build:
     name: Build (${{ matrix.platform }})
-    # workflow_run carries a registry token, so it must follow a green gate
-    # for a push to this repository's default branch, never a pull request.
+    # Has registry token: only after green gate of push to own main, never pull request.
     if: >-
       ${{ github.event_name != 'workflow_run' ||
           (github.event.workflow_run.conclusion == 'success' &&

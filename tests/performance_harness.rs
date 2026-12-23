@@ -1,7 +1,4 @@
-//! Comprehensive performance harness for adaptive extreme-load and adversarial
-//! Data Plane traffic.
-//!
-//! Run manually:
+//! Peak load, then flood of forged ids with writes beside it.
 //! `cargo test --release --features integration --test performance_harness -- --ignored --nocapture`
 #![cfg(feature = "integration")]
 
@@ -23,7 +20,7 @@ use testcontainers_modules::postgres::Postgres;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
-/// Oldest supported PostgreSQL; `docker-compose.yml` runs the same major.
+/// Oldest supported major.
 const POSTGRES_TAG: &str = "16-alpine";
 
 const TEST_ID_SECRET: &str = "performance-suite-id-signing-secret-please";
@@ -84,14 +81,7 @@ impl Harness {
         let control_base = serve(api::router(control_state)).await;
         let data_base = serve_data_plane(data_state).await;
 
-        // Bound every request so that in-flight connections at extreme
-        // concurrency drain quickly after a stage ends. Without this, workers
-        // await their current get_status() call until the OS TCP connect
-        // timeout (90s), causing the stage join to hang for minutes after the
-        // 8s measurement window closes. The timeout must be long enough that
-        // healthy responses are never cut short (loopback latency is <1ms
-        // under normal load), but short enough to unblock the drain at
-        // pathological concurrency levels.
+        // Else requests hang until TCP gives up (90 s) and stage never ends.
         let request_timeout = Duration::from_secs(env_u64("PERF_REQUEST_TIMEOUT_SECS", 15));
         let client = reqwest::Client::builder()
             .timeout(request_timeout)
@@ -142,7 +132,6 @@ impl Harness {
     }
 }
 
-/// Serve the Data Plane on an ephemeral loopback port in a task.
 async fn serve_data_plane(state: DeliveryState) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -404,8 +393,7 @@ async fn run_data_plane_stage(
                     Ok(status) => stats.record_status(status, t0.elapsed()).await,
                     Err(_) => {
                         stats.record_transport_error(t0.elapsed()).await;
-                        // Keep the runtime cooperative if requests start failing
-                        // fast under saturation (see run_adversarial_stage).
+                        // Requests that fail at once never wait: workers would starve all others.
                         tokio::task::yield_now().await;
                     }
                 }
@@ -414,10 +402,7 @@ async fn run_data_plane_stage(
         }));
     }
 
-    // Hard backstop: workers self-terminate at `deadline`, finishing at most one
-    // in-flight request (bounded by the reqwest timeout). If the runtime is so
-    // saturated that some never wind down within that budget, force-abort the
-    // stragglers so the stage always returns and the sweep can continue.
+    // Requests can outlive their own timeout on wedged runtime: abort what is left.
     let abort_handles: Vec<_> = tasks.iter().map(|t| t.abort_handle()).collect();
     let stage_budget = duration + Duration::from_secs(request_timeout_secs + 5);
     let joined = tokio::time::timeout(stage_budget, async {
@@ -520,15 +505,7 @@ async fn run_adversarial_stage(
     let control_write_success = Arc::new(AtomicU64::new(0));
     let control_write_error = Arc::new(AtomicU64::new(0));
 
-    // Robust stage lifecycle: every worker self-terminates on a shared
-    // wall-clock `deadline`, so no task's shutdown depends on another task
-    // making progress. The earlier design set a `stop` flag only *after* the
-    // legit workers finished; at extreme forged concurrency the runtime is
-    // saturated by fast-failing forged requests (connection refused / fd
-    // exhaustion return `Err` with no real await point), the legit workers are
-    // starved and never reach their deadline, so the flag was never set and the
-    // stage live-locked for minutes. Deadline-driven shutdown plus the hard
-    // outer budget below removes every such inter-task dependency.
+    // Each worker ends by shared clock. Flag set by another worker never comes when that one starves.
     let request_timeout_secs = env_u64("PERF_REQUEST_TIMEOUT_SECS", 15);
     let start = Instant::now();
     let deadline = start + duration;
@@ -578,12 +555,7 @@ async fn run_adversarial_stage(
                     Err(_) => {
                         total.fetch_add(1, Ordering::Relaxed);
                         transport.fetch_add(1, Ordering::Relaxed);
-                        // A request that fails fast (connection refused, fd
-                        // exhaustion) returns immediately with no real await
-                        // point. Without an explicit yield, thousands of such
-                        // workers spin and starve the scheduler, preventing
-                        // every other task — including the deadline check — from
-                        // running. Yield cooperatively to keep the runtime live.
+                        // Requests that fail at once never wait: workers would starve all others.
                         tokio::task::yield_now().await;
                     }
                 }
@@ -615,15 +587,7 @@ async fn run_adversarial_stage(
         }));
     }
 
-    // Single hard backstop for the whole stage. Workers wind themselves down at
-    // `deadline`, finishing at most one in-flight request (bounded by the
-    // reqwest per-request timeout). This outer budget = stage duration + that
-    // request timeout + slack; if anything is still running past it (a wedged
-    // runtime, a request that outlives its own timeout), every remaining task is
-    // force-aborted so the stage *always* returns and the next stage starts from
-    // a clean slate. Aborted tasks stop updating the shared atomics, so the
-    // reported counts only reflect work that completed — fine for the health
-    // classification, which is already UNHEALTHY at this scale.
+    // Requests can outlive their own timeout on wedged runtime: abort what is left.
     let mut all_tasks = forged_tasks;
     all_tasks.extend(legit_tasks);
     all_tasks.push(writer_handle);

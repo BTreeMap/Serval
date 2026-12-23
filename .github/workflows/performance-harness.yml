@@ -17,8 +17,6 @@ concurrency:
   group: performance-harness-${{ github.ref }}
   cancel-in-progress: true
 
-# Deny-all token default. This workflow only reads repository contents and
-# uploads benchmark artifacts produced in-run.
 permissions: {}
 
 env:
@@ -29,7 +27,7 @@ jobs:
     name: Extreme-load performance harness
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    # Measure the static musl build, the one the image ships.
+    # What image ships.
     env:
       CARGO_TARGET_DIR: target/ci-release
       CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
@@ -46,7 +44,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
 
-      # Only pushes to main save the cache; scheduled and manual runs restore.
+      # Only main saves cache.
       - name: Cache Rust release dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -59,101 +57,44 @@ jobs:
 
       - name: Tune kernel for high-concurrency sockets
         run: |
-          # ── File descriptors ────────────────────────────────────────────────
-          # Each TCP connection consumes one fd. At c25733 the harness needs
-          # 25K+ fds in a single process. ulimit -n cannot raise the hard limit
-          # in a GitHub Actions shell (EPERM), so use prlimit which works when
-          # invoked with sudo and can set both soft and hard limits directly.
+          # 25,000 clients: one descriptor each. ulimit cannot raise hard limit here.
           sudo prlimit --pid $$ --nofile=1048576:1048576
 
-          # ── Port range & TIME_WAIT pool ──────────────────────────────────────
-          # Expand ephemeral ports from ~28K (32768–60999) to ~64K so that
-          # 25K+ simultaneous outbound connections never exhaust the pool.
+          # 28,000 ports by default.
           sudo sysctl -w net.ipv4.ip_local_port_range="1024 65535"
-          # Allow TIME_WAIT sockets to be reused when tcp_timestamps is on
-          # (default). Prevents port exhaustion from accumulated TIME_WAIT
-          # sockets between stages.
+          # Else ports run out between stages.
           sudo sysctl -w net.ipv4.tcp_tw_reuse=1
-          # Increase the TIME_WAIT bucket count (default 131072) so the kernel
-          # keeps TIME_WAIT state properly rather than silently destroying
-          # sockets and making RST responses look like transport errors.
+          # Beyond this kernel drops sockets, and resets look like failed requests.
           sudo sysctl -w net.ipv4.tcp_max_tw_buckets=2000000
-          # Drain FIN_WAIT2 sockets faster between stages (default 60s;
-          # 15s is safe for loopback-only test traffic).
           sudo sysctl -w net.ipv4.tcp_fin_timeout=15
 
-          # ── Listen backlog ───────────────────────────────────────────────────
-          # Raise the kernel ceiling to match the backlog the Data Plane
-          # requests, so SYNs are not dropped at the kernel queue before the
-          # workers accept them during burst connection storms.
+          # As large as backlog that Data Plane asks for.
           sudo sysctl -w net.core.somaxconn=65535
           sudo sysctl -w net.ipv4.tcp_max_syn_backlog=65535
-          # Increase the per-interface receive queue so packets are not dropped
-          # when NIC (loopback) delivers faster than the kernel can process.
           sudo sysctl -w net.core.netdev_max_backlog=65535
 
-          # ── Socket buffer sizes ──────────────────────────────────────────────
-          # Raise the ceiling for socket read/write buffers (default 212992 B).
-          # The kernel autotuner (tcp_rmem/tcp_wmem) stays within this ceiling;
-          # without raising it, high-throughput loopback connections cannot grow
-          # their windows enough to fully saturate the pipe.
+          # 134 MB: autotuning may fill loopback.
           sudo sysctl -w net.core.rmem_max=134217728
           sudo sysctl -w net.core.wmem_max=134217728
-          # TCP buffer autotuning bounds: min / default / max.
-          # max matches the ceiling above; default is kept modest to avoid
-          # wasting memory on idle connections.
           sudo sysctl -w net.ipv4.tcp_rmem="4096 131072 134217728"
           sudo sysctl -w net.ipv4.tcp_wmem="4096 131072 134217728"
 
-          # ── Congestion control & idle behaviour ──────────────────────────────
-          # Don't reduce the congestion window after an idle period. Between
-          # stages the load generators are idle for a brief moment; without
-          # this, TCP slow-start fires at the beginning of each stage and
-          # inflates early-stage latency, biasing p50/p95 upward.
+          # Pause between stages would bring slow start back.
           sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0
-          # Switch to BBR congestion control. CUBIC is loss-based: it halves
-          # its window on any detected loss, which on loopback (zero true
-          # congestion) means even transient tail drops trigger unnecessary
-          # window reductions and latency spikes. BBR is model-based and
-          # estimates bandwidth/RTT directly, producing much smoother p95/p99
-          # under burst storms. fq is the paired qdisc BBR requires.
+          # CUBIC halves window on any drop. fq = queue that BBR needs.
           sudo sysctl -w net.core.default_qdisc=fq
           sudo sysctl -w net.ipv4.tcp_congestion_control=bbr
-          # Disable TCP metrics caching. The kernel caches ssthresh and RTT
-          # estimates per destination IP across connections. In the harness,
-          # the slow early stages (high latency, depressed throughput) leave
-          # pessimistic cached values that throttle the window size at the
-          # start of later, faster stages — polluting inter-stage comparisons.
+          # Slow stage would leave its estimates to next one.
           sudo sysctl -w net.ipv4.tcp_no_metrics_save=1
-          # Enable TCP Fast Open for both client (1) and server (2) sides.
-          # Eliminates the SYN round-trip for repeated connections to the same
-          # address, which is exactly the pattern the harness creates.
           sudo sysctl -w net.ipv4.tcp_fastopen=3
 
-          # ── Connection teardown & dead-port reclamation ──────────────────────
-          # Keepalive: start probing idle connections after 10s, every 2s,
-          # declaring dead after 3 failed probes (16s total vs 2.5h default).
-          # Trade-off: ~3 extra TCP segments per idle pooled connection per 16s
-          # — negligible on loopback. Benefit: dead connections and their ports
-          # are detected and freed quickly between stages.
+          # Dead connections give their ports back in 16 s, not 2.5 h.
           sudo sysctl -w net.ipv4.tcp_keepalive_time=10
           sudo sysctl -w net.ipv4.tcp_keepalive_intvl=2
           sudo sysctl -w net.ipv4.tcp_keepalive_probes=3
-          # Orphan retries: when the client close()s a socket (e.g. after a
-          # request timeout fires), the kernel keeps a FIN_WAIT1 orphan until
-          # the remote ACKs the FIN. The default retry count (~8) can hold
-          # these orphans for ~50s. Setting 2 reclaims them in ~7s.
-          # Trade-off: would RST a FIN whose ACK takes >7s, impossible on
-          # loopback where the server is co-located.
+          # Client that timed out leaves socket for 50 s by default.
           sudo sysctl -w net.ipv4.tcp_orphan_retries=2
-          # SYN retries: default 6 means ~127s before giving up on a dropped
-          # SYN. With our large SYN queue (65535) SYN drops are rare, but when
-          # they do occur at the stage collapse boundary we want fast failure.
-          # Setting 3 limits the SYN timeout to ~15s.
-          # Trade-off: if the server recovers from a SYN-drop within 15s,
-          # the connection would have succeeded with the default. Acceptable —
-          # a recovered server at that concurrency still produces inflated
-          # latencies that health-gate logic will classify as unhealthy anyway.
+          # Fail in 15 s, not 127 s.
           sudo sysctl -w net.ipv4.tcp_syn_retries=3
 
       - name: Run performance harness
@@ -192,10 +133,9 @@ jobs:
           PERF_ASSERT_FORGED_REJECTION_PCT: "99"
           PERF_ASSERT_CONTROL_WRITE_SUCCESS_PCT: "80"
 
-      # CPU per request does not depend on the client or on neighbors the way
-      # requests per second do, so it is the number to compare between runs.
+      # Number to compare between runs: no client, no neighbours in it.
       - name: Measure CPU per request
-        # Named shell: pipefail, so a failed bench fails the step.
+        # Named shell has pipefail: failed bench fails step.
         shell: bash
         run: |
           cargo bench --bench data_plane | tee target/data-plane-bench.txt
@@ -264,9 +204,7 @@ jobs:
     name: Representative hot-path flamegraphs
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Keep symbol-bearing profiling output physically and by cache key separate
-    # from stripped release and debug build artifacts.
-    # glibc target: pprof cannot unwind stacks in a static musl binary.
+    # Symbols: own cache. glibc: pprof cannot unwind static musl.
     env:
       CARGO_TARGET_DIR: target/ci-profiling
       RUSTFLAGS: "-C force-frame-pointers=yes"
@@ -279,9 +217,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      # RUSTFLAGS is job-scoped so rust-cache includes the frame-pointer setting
-      # in its environment hash as well as using this separate target root.
-      # Cache writes remain exclusive to trusted main pushes.
+      # rust-cache hashes job's environment, so flags belong here.
       - name: Cache Rust profiling dependencies
         uses: Swatinem/rust-cache@v2
         with:

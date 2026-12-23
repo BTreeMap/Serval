@@ -7,9 +7,8 @@ license = "MIT"
 description = "Self-hosted snippet delivery with content-addressed storage and query-string templating."
 
 [features]
-# Tests that need Docker for an ephemeral PostgreSQL.
+# Needs Docker.
 integration = []
-# Flamegraph capture in the performance harness.
 profiling = []
 
 [dependencies]
@@ -24,7 +23,7 @@ dotenvy = "0.15"
 form_urlencoded = "1"
 httparse = "1"
 httpdate = "1"
-# aws_lc_rs: the rust_crypto backend pulls in `rsa` (RUSTSEC-2023-0071).
+# Other backend pulls in `rsa` (RUSTSEC-2023-0071).
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 memchr = "2"
 mimalloc = { git = "https://github.com/microsoft/mimalloc", tag = "v3.7.2" }
@@ -60,7 +59,7 @@ lto = true
 codegen-units = 1
 strip = true
 
-# Release optimization with symbols, for flamegraphs.
+# Symbols for flamegraphs.
 [profile.profiling]
 inherits = "release"
 debug = 1

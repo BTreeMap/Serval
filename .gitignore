@@ -1,20 +1,16 @@
-# Rust
 /target
 **/*.rs.bk
 Cargo.lock.orig
 
-# Frontend
 /frontend/node_modules
 /frontend/dist
 /frontend/.vite
 /frontend/*.tsbuildinfo
 
-# Environment / secrets
 .env
 .env.local
 *.local
 
-# Editor / OS
 .DS_Store
 *.swp
 .idea/

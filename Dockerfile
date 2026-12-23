@@ -19,7 +19,7 @@ COPY benches ./benches
 COPY migrations ./migrations
 COPY --from=frontend /app/frontend/dist ./frontend/dist
 ENV SERVAL_SKIP_FRONTEND_BUILD=1
-# The runtime image holds only a static binary and the CA roots for fetching sign-in keys.
+# CA roots: server fetches sign-in keys.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     target="$(uname -m)-unknown-linux-musl" \

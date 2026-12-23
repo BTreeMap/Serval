@@ -1,6 +1,4 @@
-//! What happens to a database whose tables Serval made without migrations.
-//! `upgrade/0.0.3.sql` is a dump of one that the oldest release Serval can
-//! upgrade from made: a snippet with two versions.
+//! `upgrade/0.0.3.sql` = dump of database of oldest release that can be upgraded.
 #![cfg(feature = "integration")]
 
 use serval::db::{self, Repository, models::RouteId};
@@ -12,7 +10,7 @@ use testcontainers_modules::postgres::Postgres;
 const POSTGRES_TAG: &str = "16-alpine";
 const SNIPPET: &str = "T6U-cHwE6cpUBNAKs95CoxWxn2tYmxOWScwgm12EuqjDrtsNLvymIV9WkHeaYtdP";
 
-/// Every column, dropped ones included, and every index, constraint and sequence.
+/// Dropped columns too.
 async fn schema(db: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
         "WITH tables AS (
@@ -72,6 +70,6 @@ async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets() {
     let snippet = repository.fetch_route_meta(&id).await.unwrap().unwrap();
     assert_eq!(snippet.annotations.title.as_deref(), Some("Greeting"));
 
-    // A second start finds nothing to do.
+    // Second start finds nothing to do.
     db::connect(&format!("{server}/postgres"), 2).await.unwrap();
 }

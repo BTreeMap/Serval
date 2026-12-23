@@ -11,8 +11,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Binaries come out of the Dockerfile, so a release asset is the same static
-  # binary the image runs.
+  # Binary comes out of Dockerfile: release and image hold same one.
   build:
     name: ${{ matrix.asset }}
     runs-on: ${{ matrix.os }}
@@ -52,7 +51,7 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
-  # Holds the release token and runs no build code.
+  # Holds write token, so runs no build code.
   release:
     name: Attach binaries to release
     needs: build

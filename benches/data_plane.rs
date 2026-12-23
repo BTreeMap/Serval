@@ -1,23 +1,8 @@
-//! CPU time the Data Plane spends per request, by scenario.
+//! CPU time Data Plane spends per request, by scenario, read from `/proc`: it does not depend on client
+//! or neighbours, requests per second do.
 //!
-//! One worker thread serves a filled cache; no database is involved. Raw
-//! HTTP/1.1 clients drive it in a closed loop from another thread, and the
-//! worker's own CPU time is read from `/proc`. Requests per second depend on
-//! the client and on whoever shares the machine; CPU per request does not, so
-//! that is the number to compare between changes. The user share is the
-//! server's own code. The kernel share is the TCP stack and, on loopback,
-//! includes delivering each response to the client's socket.
-//!
-//! Each scenario is then replayed against the floor: a bare `epoll` loop that
-//! answers every read with the same bytes the Data Plane sent, without looking
-//! at the request. It makes the same system calls, so its cost is what one
-//! request and one response cost on this kernel, and the gap to it is what
-//! the Data Plane adds.
-//!
-//! A shared machine only ever adds time, so each number is the best of
-//! `BENCH_ROUNDS` (default 5) runs of `BENCH_SECS` (default 1), with the
-//! Data Plane and the floor taking turns. `BENCH_CONNS` (default 32) sets the
-//! connections; `BENCH_ONLY` keeps the scenarios whose name contains it.
+//! Floor = bare `epoll` loop that answers each read with same bytes. Gap to it = what Data Plane adds.
+//! Shared machine only adds time, so best of interleaved rounds counts.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -37,7 +22,7 @@ use tokio::sync::watch;
 
 const WORKER: &str = "serval-data-0";
 const FLOOR: &str = "serval-floor";
-/// The header set a Cloudflare tunnel sends with a plain `curl` request.
+/// As Cloudflare tunnel sends for plain `curl`.
 const HEADERS: &str = "Host: t.example.org\r\nUser-Agent: curl/8.14.1\r\nAccept: */*\r\n\
 Accept-Encoding: gzip, br\r\nCdn-Loop: cloudflare; loops=1\r\nCf-Connecting-Ip: 203.0.113.7\r\n\
 Cf-Ipcountry: CA\r\nCf-Ray: 8f2a1b3c4d5e6f70-YYZ\r\nCf-Visitor: {\"scheme\":\"https\"}\r\n\
@@ -61,7 +46,6 @@ fn config_text() -> String {
     line.repeat(20 * 1024 / line.len() + 1)[..20 * 1024].to_owned()
 }
 
-/// 20 KiB with eight placeholders spread through it.
 fn config_template() -> String {
     let text = config_text();
     let keys = [
@@ -74,8 +58,7 @@ fn config_template() -> String {
         .collect()
 }
 
-/// CPU time of one thread of this process: (total, user, kernel), in
-/// nanoseconds. The split has scheduler-tick resolution.
+/// (total, user, kernel) in ns. Split has tick resolution.
 fn thread_cpu(tid: u32) -> (u64, u64, u64) {
     let total = std::fs::read_to_string(format!("/proc/self/task/{tid}/schedstat")).unwrap();
     let total = total.split_whitespace().next().unwrap().parse().unwrap();
@@ -88,8 +71,7 @@ fn thread_cpu(tid: u32) -> (u64, u64, u64) {
     (total, ticks(11), ticks(12))
 }
 
-/// The worker names itself once it runs, which can be after `spawn`
-/// returns, so look until the name shows.
+/// Thread gets its name once it runs, maybe after `spawn` returned.
 fn thread_named(name: &str) -> u32 {
     let find = || {
         std::fs::read_dir("/proc/self/task")
@@ -109,8 +91,6 @@ fn thread_named(name: &str) -> u32 {
     panic!("no thread named {name}");
 }
 
-/// One request and its whole response. Returns the status line, the head
-/// and the body length.
 async fn exchange(
     stream: &mut TcpStream,
     request: &[u8],
@@ -147,7 +127,6 @@ async fn exchange(
     (status, head, length)
 }
 
-/// The exact bytes the server answers `request` with, head and body apart.
 fn capture(addr: SocketAddr, request: &[u8]) -> (Vec<u8>, Vec<u8>) {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
@@ -176,8 +155,7 @@ fn capture(addr: SocketAddr, request: &[u8]) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
-/// The floor: one thread, one `epoll` set, and for every read one `writev`
-/// of a fixed response. No parsing, no lookup, no runtime.
+/// No parsing, no lookup, no runtime.
 fn floor(head: Vec<u8>, body: Vec<u8>, stop: Arc<AtomicBool>) -> SocketAddr {
     use std::os::fd::{AsRawFd, IntoRawFd};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -253,8 +231,7 @@ fn floor(head: Vec<u8>, body: Vec<u8>, stop: Arc<AtomicBool>) -> SocketAddr {
     addr
 }
 
-/// (CPU, user, kernel) in microseconds per request, requests per second,
-/// and the share of the interval the thread was busy.
+/// (CPU, user, kernel) in µs per request, requests per second, share of time thread was busy.
 fn measure(
     addr: SocketAddr,
     tid: u32,
@@ -347,8 +324,7 @@ fn main() {
     ];
     let ids: Vec<String> = contents.iter().map(|_| signer.random_id()).collect();
 
-    // The cache is filled on this runtime, which also stands in for the
-    // one that would load misses. The worker runs on its own thread.
+    // Fills cache only. Worker runs on own thread.
     let main = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

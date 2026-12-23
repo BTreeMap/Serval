@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Run an image against PostgreSQL under the hardening the compose file uses,
-# create a snippet through the Control Plane and fetch it from the Data Plane.
+# Runs image as compose file does: read-only, no capabilities. Creates snippet, fetches it.
 set -euo pipefail
 
 image="$1"
