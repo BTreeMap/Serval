@@ -4,7 +4,7 @@ import cases from "./tone-cases.json" with { type: "json" };
 import { hash, tone, tones, TONES } from "./tone.ts";
 
 test("fixed answers: the same string has the same tones in every app", () => {
-    assert.deepEqual(cases.map(([s]) => [s, hash(s as string), tones(s as string, 3)]), cases);
+    assert.deepEqual(cases.map(([s]) => [s, hash(s as string), tones(s as string, 4)]), cases);
 });
 
 test("one tone is the start of many, and none repeats", () => {
