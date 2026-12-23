@@ -1,9 +1,3 @@
-//! Process configuration, loaded from the environment with validated defaults.
-//!
-//! Configuration is parsed once at startup and then treated as immutable. Any
-//! malformed or contradictory setting is a hard, fail-fast error — the process
-//! must never boot in a half-configured state.
-
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -12,34 +6,24 @@ use tokio::net::TcpSocket;
 
 use crate::auth::{AuthConfig, AuthMode, CloudflareSettings, OAuthSettings};
 
-/// Fully resolved runtime configuration.
 pub struct Config {
     pub database_url: String,
     pub database_max_connections: u32,
     pub control_plane_addr: SocketAddr,
     pub data_plane_addr: SocketAddr,
-    /// Public base URL at which the Data Plane is reachable by clients, e.g.
-    /// `https://cdn.example.com`. In a typical deployment the two planes live on
-    /// different domains, so the dashboard cannot assume the Data Plane shares
-    /// the Control Plane's origin. When unset the dashboard falls back to a
-    /// best-effort guess from its own location.
+    /// None: dashboard guesses from its own address.
     pub data_plane_url: Option<String>,
     pub cache_byte_budget: u64,
-    /// The keys for ids, ETags and page cursors are derived from it. Keep it
-    /// stable (another value invalidates every existing id) and never log it.
+    /// Other value kills every issued id. Never log it.
     pub server_secret: String,
     pub auth: AuthConfig,
 }
 
-/// Minimum accepted length for `SERVAL_SERVER_SECRET`. A short secret undermines
-/// the MAC's unforgeability, so we refuse to boot below this bar.
+/// Short secret makes ids forgeable.
 const MIN_SECRET_LEN: usize = 32;
 
 impl Config {
-    /// Load and validate configuration from environment variables, applying
-    /// `.env` first if present.
     pub fn from_env() -> Result<Self> {
-        // Best-effort: a missing .env is fine; a malformed one is surfaced.
         let _ = dotenvy::dotenv();
 
         let database_url =
@@ -73,8 +57,6 @@ impl Config {
     }
 }
 
-/// Load the server secret, enforcing a minimum length so a weak one cannot
-/// silently degrade the DoS mitigation.
 fn load_server_secret() -> Result<String> {
     let secret = require("SERVAL_SERVER_SECRET").context(
         "SERVAL_SERVER_SECRET is required: every snippet URL is signed with a key \
@@ -90,8 +72,6 @@ fn load_server_secret() -> Result<String> {
     Ok(secret)
 }
 
-/// Resolve the auth configuration, requiring complete provider settings only
-/// for the selected mode.
 fn load_auth() -> Result<AuthConfig> {
     let mode = match env("AUTH_MODE").as_deref() {
         None | Some("none") => AuthMode::None,
@@ -133,8 +113,7 @@ fn load_auth() -> Result<AuthConfig> {
                 .context("AUTH_MODE=cloudflare requires CLOUDFLARE_TEAM_DOMAIN")?;
             let audience = require("CLOUDFLARE_AUDIENCE")
                 .context("AUTH_MODE=cloudflare requires CLOUDFLARE_AUDIENCE")?;
-            // Access certs rotate slowly; clamp to at least an hour to avoid
-            // hammering the edge while staying ahead of rotations.
+            // Access rotates keys slowly.
             let certs_cache_ttl =
                 Duration::from_secs(parse_or("CLOUDFLARE_CERTS_CACHE_TTL_SECS", 86400)?.max(3600));
             Ok(AuthConfig::Cloudflare(CloudflareSettings {
@@ -146,17 +125,14 @@ fn load_auth() -> Result<AuthConfig> {
     }
 }
 
-/// Read an environment variable, treating empty strings as absent.
 fn env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// Read a required environment variable or fail with a clear message.
 fn require(key: &str) -> Result<String> {
     env(key).with_context(|| format!("missing required environment variable {key}"))
 }
 
-/// Parse a typed value from an environment variable, or use `default`.
 fn parse_or<T>(key: &str, default: T) -> Result<T>
 where
     T: std::str::FromStr,
@@ -170,8 +146,7 @@ where
     }
 }
 
-/// Parse a socket address from an environment variable, or use `default`.
-/// The address in `key`, else `port` on every interface.
+/// `key` = whole address, else `port` on every interface.
 fn listen_addr(key: &str, port: u16) -> Result<SocketAddr> {
     let addr = match env(key) {
         Some(raw) => raw
@@ -182,8 +157,7 @@ fn listen_addr(key: &str, port: u16) -> Result<SocketAddr> {
     Ok(or_ipv4(addr))
 }
 
-/// `[::]` takes IPv4 connections too. A kernel without IPv6 cannot open such a
-/// socket, and there `0.0.0.0` is every interface.
+/// `[::]` takes IPv4 too, but fails on kernel without IPv6.
 fn or_ipv4(addr: SocketAddr) -> SocketAddr {
     if addr.ip() == Ipv6Addr::UNSPECIFIED && TcpSocket::new_v6().is_err() {
         return (Ipv4Addr::UNSPECIFIED, addr.port()).into();
@@ -197,7 +171,6 @@ mod tests {
 
     #[test]
     fn parse_or_uses_default_when_absent() {
-        // Use a key guaranteed not to be set in the test environment.
         let v: u32 = parse_or("SERVAL_TEST_DEFINITELY_UNSET_KEY", 42).unwrap();
         assert_eq!(v, 42);
     }

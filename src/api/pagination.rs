@@ -1,13 +1,4 @@
-//! Pagination primitives shared by every Control Plane collection endpoint.
-//!
-//! Every list is capped at [`MAX_PAGE_LIMIT`] rows and ordered by a stable,
-//! database-side sort tuple (never `OFFSET`). A page's `next_cursor` is an
-//! opaque, signed token that encodes exactly the keyset state needed to resume
-//! the scan precisely where it left off: the last row's sort tuple, plus (for
-//! history) the snapshot bookkeeping that keeps version numbers stable across
-//! pages. The cursor is a MAC-protected pagination *position*, not a
-//! capability — every query it drives still runs under the caller's existing
-//! ownership check, exactly as the first page did.
+//! Keyset pages, never `OFFSET`. Cursor = signed position, not capability: ownership is checked again.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -17,21 +8,12 @@ use crate::crypto::{CURSOR_MAC_LEN, IdSigner};
 
 use super::error::ApiError;
 
-/// Hard cap on rows returned by a single collection request. Both endpoints
-/// and the frontend must never request or emit more than this many rows in
-/// one round trip.
 pub const MAX_PAGE_LIMIT: u32 = 50;
 
-/// A validated page size, `1..=MAX_PAGE_LIMIT`. Constructing one anywhere
-/// guarantees the value already satisfies the API's page-size contract, so
-/// call sites never re-check it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageLimit(u32);
 
 impl PageLimit {
-    /// Parse an optional `?limit=` query value. Absent defaults to
-    /// [`MAX_PAGE_LIMIT`]; zero or values over the cap are rejected so a
-    /// caller can never force an unbounded scan.
     pub fn parse(raw: Option<u32>) -> Result<Self, ApiError> {
         let limit = raw.unwrap_or(MAX_PAGE_LIMIT);
         if limit == 0 || limit > MAX_PAGE_LIMIT {
@@ -42,28 +24,23 @@ impl PageLimit {
         Ok(Self(limit))
     }
 
-    /// The validated value as `usize`, for slicing/allocating/binding.
     #[must_use]
     pub fn get(self) -> usize {
         self.0 as usize
     }
 
-    /// The validated value as `i64`, for binding a `LIMIT` parameter.
     #[must_use]
     pub fn as_i64(self) -> i64 {
         i64::from(self.0)
     }
 
-    /// The validated value as `u32`, for echoing back in a response envelope.
     #[must_use]
     pub fn as_u32(self) -> u32 {
         self.0
     }
 }
 
-/// Split a `limit + 1`-row fetch into the page to return and whether another
-/// page follows — a fetch-one-extra trick that detects "has more" without a
-/// second `COUNT` query.
+/// One row more than page says that another page follows.
 #[must_use]
 pub fn take_page<T>(mut rows: Vec<T>, limit: PageLimit) -> (Vec<T>, bool) {
     let has_more = rows.len() > limit.get();
@@ -71,24 +48,16 @@ pub fn take_page<T>(mut rows: Vec<T>, limit: PageLimit) -> (Vec<T>, bool) {
     (rows, has_more)
 }
 
-/// The tagged union of every cursor this API mints. Tagging by `kind` makes a
-/// cursor minted for one collection a type error (a signed `BadRequest`, not a
-/// silent misinterpretation) if replayed against a different endpoint.
+/// Kind is signed too: cursor of one list fails on other.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 enum CursorPayload {
-    /// Resume position for the owner's snippet listing, ordered
-    /// `updated_at DESC, id DESC`.
     #[serde(rename = "snippets_v1")]
     Snippets {
         updated_at: chrono::DateTime<chrono::Utc>,
         id: String,
     },
-    /// Resume position for one route's version history, ordered
-    /// `changed_at DESC, id DESC`. `snapshot_total` and `loaded_count` are
-    /// carried forward from the first page so every page's `version_number`
-    /// stays consistent even if the ledger grows while the caller is
-    /// paginating through it.
+    /// `snapshot_total`, `loaded_count` come from first page, so `version_number` holds while ledger grows.
     #[serde(rename = "history_v1")]
     History {
         changed_at: chrono::DateTime<chrono::Utc>,
@@ -98,7 +67,6 @@ enum CursorPayload {
     },
 }
 
-/// Encode a cursor payload as `base64url(json || mac)`.
 fn encode(payload: &CursorPayload, signer: &IdSigner) -> String {
     let json = serde_json::to_vec(payload).expect("cursor payload always serializes");
     let mac = signer.sign_cursor(&json);
@@ -108,9 +76,7 @@ fn encode(payload: &CursorPayload, signer: &IdSigner) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Decode and verify a cursor payload. Malformed base64, a truncated body, a
-/// failed MAC, or invalid JSON all collapse to the same opaque `BadRequest` —
-/// the client never learns which check failed.
+/// One error for all: client never learns which check failed.
 fn decode(raw: &str, signer: &IdSigner) -> Result<CursorPayload, ApiError> {
     const INVALID: &str = "This list is out of date. Reload the page.";
 
@@ -127,8 +93,6 @@ fn decode(raw: &str, signer: &IdSigner) -> Result<CursorPayload, ApiError> {
     serde_json::from_slice(json).map_err(|_| ApiError::BadRequest(INVALID.to_owned()))
 }
 
-/// Keyset cursor for `GET /api/snippets`, resuming a scan ordered
-/// `updated_at DESC, id DESC`.
 #[derive(Debug, Clone)]
 pub struct SnippetsCursor {
     pub updated_at: chrono::DateTime<chrono::Utc>,
@@ -147,7 +111,6 @@ impl SnippetsCursor {
         )
     }
 
-    /// Parse a caller-supplied `?cursor=` value, when present.
     pub fn parse(raw: Option<&str>, signer: &IdSigner) -> Result<Option<Self>, ApiError> {
         let Some(raw) = raw else {
             return Ok(None);
@@ -161,8 +124,6 @@ impl SnippetsCursor {
     }
 }
 
-/// Keyset cursor for a route's version-history page, resuming a scan ordered
-/// `changed_at DESC, id DESC`, plus the version-numbering snapshot.
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryCursor {
     pub changed_at: chrono::DateTime<chrono::Utc>,
@@ -185,7 +146,6 @@ impl HistoryCursor {
         )
     }
 
-    /// Parse a caller-supplied `?cursor=` value, when present.
     pub fn parse(raw: Option<&str>, signer: &IdSigner) -> Result<Option<Self>, ApiError> {
         let Some(raw) = raw else {
             return Ok(None);
@@ -318,7 +278,6 @@ mod tests {
         }
         .encode(&s);
         let mut tampered = token.clone();
-        // Flip a character well inside the payload/MAC body.
         let mid = tampered.len() / 2;
         let mut chars: Vec<char> = tampered.chars().collect();
         chars[mid] = if chars[mid] == 'A' { 'B' } else { 'A' };

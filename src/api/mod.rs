@@ -1,5 +1,3 @@
-//! The Control Plane: management API plus the embedded dashboard.
-
 mod error;
 mod extract;
 mod finish;
@@ -14,8 +12,6 @@ pub use error::ApiError;
 
 use crate::state::ControlState;
 
-/// Build the Control Plane router: the JSON management API under `/api`, with
-/// the embedded SPA served for everything else.
 pub fn router(state: ControlState) -> Router {
     Router::new()
         .route("/api/auth-info", get(handlers::auth_info))

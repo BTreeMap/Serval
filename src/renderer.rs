@@ -1,12 +1,5 @@
-//! Tolerant `{{variable}}` substitution.
-//!
-//! A placeholder is `{{`, one or more of `[a-zA-Z0-9_]`, then `}}`. A
-//! placeholder whose key the query does not supply stays as written.
-//!
-//! A template is compiled once, when its snippet enters the cache. Rendering
-//! then never scans or copies literal text: with `Q` query bytes, `K` distinct
-//! keys and `P` placeholders it costs `O(Q log K + P)` and yields slices of the
-//! source and of the decoded values. Its length alone costs `O(K)`.
+//! `{{key}}`, key = `[a-zA-Z0-9_]+`. Key absent from query stays as written.
+//! Compiled once, at load: rendering scans and copies no literal text, O(Q log K + P).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,41 +12,33 @@ static OPENER: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"{{"));
 
 #[derive(Debug)]
 struct Placeholder {
-    /// Byte range of the whole `{{key}}` in the source.
     span: Range<u32>,
     /// Index into [`Template::keys`].
     key: u32,
 }
 
-/// One distinct key of a template.
 #[derive(Debug)]
 struct Key {
-    /// Byte range of the key text in the source.
     name: Range<u32>,
-    /// How many placeholders name it.
     repeats: u32,
 }
 
-/// The placeholders of one source text. Offsets refer to that text, so a
-/// template must only be used with the source it was compiled from.
+/// Offsets into its source: use with that text only.
 #[derive(Debug, Default)]
 pub struct Template {
     placeholders: Box<[Placeholder]>,
-    /// Distinct keys, sorted by key text.
+    /// Sorted.
     keys: Box<[Key]>,
 }
 
-/// One decoded value per distinct key of a template, `None` where the query
-/// does not name the key.
+/// `None`: query does not name key.
 #[derive(Default)]
 pub struct Values<'q>(Vec<Option<Cow<'q, str>>>);
 
-/// A place in the rendered output. Copy it to come back to that place.
+/// Copy it to come back to that place.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cursor {
-    /// The placeholder to look at next.
     placeholder: usize,
-    /// How far the source is consumed.
     source: usize,
 }
 
@@ -63,9 +48,7 @@ fn is_key_byte(byte: u8) -> bool {
 }
 
 impl Template {
-    /// Find every placeholder in `source`. One forward pass, worst case
-    /// `O(N)`: a failed candidate advances past its first `{`, so the opener
-    /// inside `{{{key}}` is still found, and no byte is validated twice.
+    /// One pass. Failed candidate gives up one `{` only, so `{{{key}}` is found.
     #[must_use]
     pub fn compile(source: &str) -> Self {
         let bytes = source.as_bytes();
@@ -129,27 +112,23 @@ impl Template {
         }
     }
 
-    /// Whether the source has no placeholder, so no query can change it.
     #[must_use]
     pub fn is_static(&self) -> bool {
         self.placeholders.is_empty()
     }
 
-    /// Heap bytes held, for cache accounting.
     #[must_use]
     pub fn heap_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.placeholders) + std::mem::size_of_val(&*self.keys)
     }
 
-    /// Decode `query` and keep the values this template's keys ask for. A
-    /// repeated key takes its last value.
+    /// Repeated key: last value wins.
     #[must_use]
     pub fn resolve<'q>(&self, source: &str, query: &'q str) -> Values<'q> {
         let mut values = vec![None; self.keys.len()];
         if !values.is_empty() {
             for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-                // A pair without escapes is its own decoding, so it is
-                // borrowed. Any other goes through `form_urlencoded`.
+                // Without escapes it is its own decoding: borrowed.
                 let escaped = pair.bytes().any(|byte| byte == b'%' || byte == b'+');
                 let (key, value) = if escaped {
                     let Some(decoded) = form_urlencoded::parse(pair.as_bytes()).next() else {
@@ -171,8 +150,6 @@ impl Template {
         Values(values)
     }
 
-    /// Length of the rendered output, from the keys alone: each supplied value
-    /// takes the place of every `{{key}}` that names it.
     #[must_use]
     pub fn rendered_len(&self, source: &str, values: &Values<'_>) -> usize {
         let (mut added, mut removed) = (0, 0);
@@ -186,16 +163,12 @@ impl Template {
         source.len() + added - removed
     }
 
-    /// The most pieces the output can have: a value per placeholder and the
-    /// literal spans around them.
     #[must_use]
     pub fn max_pieces(&self) -> usize {
         2 * self.placeholders.len() + 1
     }
 
-    /// The next piece of the rendered output after `cursor`: a literal span of
-    /// `source` or a supplied value, never empty. `None` at the end. With no
-    /// value supplied the only piece is `source` whole.
+    /// Never empty. Without values: `source` whole.
     #[inline]
     pub fn next_piece<'a>(
         &self,
@@ -231,8 +204,7 @@ impl Template {
 mod tests {
     use super::*;
 
-    /// Render through the public path. The flag says whether the output is the
-    /// source itself, untouched.
+    /// Flag: output is source itself.
     fn render_query(source: &str, query: &str) -> (String, bool) {
         let template = Template::compile(source);
         let values = template.resolve(source, query);
@@ -253,8 +225,7 @@ mod tests {
         render_query(source, &query)
     }
 
-    /// The dashboard counts placeholders by itself. One file holds both to the
-    /// same grammar.
+    /// Dashboard counts placeholders too: one file holds both to one grammar.
     #[test]
     fn reads_placeholders_as_the_dashboard_does() {
         #[derive(serde::Deserialize)]

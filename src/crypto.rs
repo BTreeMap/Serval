@@ -1,80 +1,28 @@
-//! Cryptographic primitives for Serval's content-addressed routing.
-//!
-//! ## One hash family: BLAKE3
-//!
-//! Every primitive here is **BLAKE3** — a modern, heavily-vetted cryptographic
-//! hash with 128-bit collision and 256-bit (second-)preimage resistance, built
-//! on the ChaCha permutation. It replaces both SHA-3 and HMAC.
-//!
-//! ## One id format
-//!
-//! There is a single 64-character id shape (48 raw bytes, URL-safe Base64, no
-//! padding) — the invariant the Data Plane relies on when it rejects any
-//! request whose `id.len() != 64`. Those 48 bytes always split into:
-//!
-//! * **32-byte prefix** — the *what*.
-//! * **16-byte MAC** — the *proof*. `BLAKE3::keyed_hash(key, prefix)` truncated
-//!   to 128 bits, where `key` is derived from a deployment-wide secret salt.
-//!   Truncating a keyed hash does not weaken the surviving bits, so forging a
-//!   tag still costs `2^128` work — infeasible in an online request scenario.
-//!   The MAC is never stored; it is recomputed and checked on every read.
-//!
-//! Two kinds of id share that one format, differing only in how the prefix is
-//! chosen:
-//!
-//! * **Content id** ([`IdSigner::content_id`]) — `prefix = BLAKE3(content)` (a
-//!   full 32-byte digest). This is simultaneously the immutable
-//!   `content_blocks.hash_id` (the CAS dedup key) and the route id of an
-//!   immutable permalink. A content address is therefore itself a servable,
-//!   MAC-valid route id.
-//! * **Snippet id** ([`IdSigner::random_id`]) — `prefix =` 32 CSPRNG bytes, for
-//!   a mutable alias.
-//!
-//! ## Why the MAC (DoS mitigation)
-//!
-//! Without it the id space is trivially enumerable: an attacker mints arbitrary
-//! 64-char strings and hammers the Data Plane, forcing a cache miss and a
-//! PostgreSQL `SELECT` per bogus id. The keyed MAC makes a valid id unforgeable
-//! without the secret, so the Data Plane rejects forgeries with a single
-//! constant-time check **before** touching the cache or the database,
-//! collapsing the amplification vector.
+//! Id = base64url(prefix ‖ MAC), 32 + 16 bytes, 64 characters.
+//! Content id: prefix = BLAKE3 of content. Route id: random prefix.
+//! Own key per purpose, all derived from server secret.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::Rng;
 use subtle::ConstantTimeEq;
 
-/// The exact character length of every Serval route id and content hash.
 pub const ID_LEN: usize = 64;
 
-/// Bytes of the prefix embedded in every id. Matches BLAKE3's native 32-byte
-/// digest, so a content prefix is exactly one full `BLAKE3(content)`.
 const PREFIX_LEN: usize = 32;
 
-/// Bytes of the keyed MAC appended to every id (BLAKE3 keyed hash truncated).
 const MAC_LEN: usize = 16;
 
-/// Total raw bytes of an id (`PREFIX_LEN + MAC_LEN`). Encodes to exactly
-/// [`ID_LEN`] URL-safe Base64 characters with no padding.
 const ID_BYTE_LEN: usize = PREFIX_LEN + MAC_LEN;
 
-/// Domain-separation context for deriving the MAC key from the raw secret.
-/// Bumping this string rotates every id deployment-wide.
+/// Permanent: other text kills every issued id.
 const KEY_DERIVATION_CONTEXT: &str = "serval route-id mac v1";
 
-/// Domain-separation context for deriving the ETag key. Kept distinct from
-/// the MAC key so the permanent content-serving hash is never derivable from
-/// an ETag value even if the etag key is somehow exposed.
 const ETAG_KEY_DERIVATION_CONTEXT: &str = "serval delivery etag v1";
 
-/// Domain-separation context for deriving the pagination-cursor key. Kept
-/// distinct from the route-id MAC and ETag keys so an opaque cursor can never
-/// be mistaken for (or forged from) either of those values.
 const CURSOR_KEY_DERIVATION_CONTEXT: &str = "serval pagination cursor mac v1";
 
-/// Bytes of the truncated keyed MAC appended to every pagination cursor.
-/// A cursor is integrity-protected state, not a capability, so 128 bits of
-/// tamper resistance is ample — matching the route-id MAC's truncation.
+/// Position, not capability: 128 bits do.
 pub const CURSOR_MAC_LEN: usize = 16;
 
 const ETAG_ENCODED_LEN: usize = match base64::encoded_len(blake3::OUT_LEN, false) {
@@ -82,31 +30,17 @@ const ETAG_ENCODED_LEN: usize = match base64::encoded_len(blake3::OUT_LEN, false
     None => panic!("BLAKE3 digest encoded length must fit in usize"),
 };
 
-/// Bytes in a quoted mutable ETag header value: `"` + 43 base64url bytes + `"`.
 pub const ETAG_HEADER_LEN: usize = ETAG_ENCODED_LEN + 2;
 
-/// Mints and verifies signed ids.
-///
-/// Holds a 32-byte BLAKE3 key derived from the deployment secret. Cloning is
-/// cheap (a fixed-size array copy); the key is never logged or `Debug`-printed.
 #[derive(Clone)]
 pub struct IdSigner {
     key: [u8; blake3::KEY_LEN],
-    /// Separate key for ETag derivation so the permanent content-serving hash
-    /// is never exposed through the ETag value.
+    /// ETag must not give away content id.
     etag_key: [u8; blake3::KEY_LEN],
-    /// Separate key for pagination-cursor integrity, so a cursor's MAC can
-    /// never be confused with (or forged via) the route-id or ETag keys.
     cursor_key: [u8; blake3::KEY_LEN],
 }
 
 impl IdSigner {
-    /// Derive a signer from the deployment secret salt.
-    ///
-    /// The raw secret is passed through BLAKE3's `derive_key` KDF with a fixed
-    /// context string, so the actual 256-bit MAC key never equals the
-    /// configured secret and rotating [`KEY_DERIVATION_CONTEXT`] invalidates
-    /// every id deployment-wide.
     #[must_use]
     pub fn new(secret: &str) -> Self {
         let key = blake3::derive_key(KEY_DERIVATION_CONTEXT, secret.as_bytes());
@@ -119,10 +53,6 @@ impl IdSigner {
         }
     }
 
-    /// Keyed MAC over a 32-byte prefix, truncated to [`MAC_LEN`] bytes.
-    ///
-    /// BLAKE3's native keyed mode needs no HMAC wrapper — it is already
-    /// length-extension resistant.
     fn mac(&self, prefix: &[u8]) -> [u8; MAC_LEN] {
         let tag = blake3::keyed_hash(&self.key, prefix);
         let mut mac = [0u8; MAC_LEN];
@@ -130,7 +60,6 @@ impl IdSigner {
         mac
     }
 
-    /// Assemble a signed id from a 32-byte prefix: `prefix || MAC(prefix)`.
     fn assemble(&self, prefix: [u8; PREFIX_LEN]) -> String {
         let mut bytes = [0u8; ID_BYTE_LEN];
         bytes[..PREFIX_LEN].copy_from_slice(&prefix);
@@ -138,21 +67,12 @@ impl IdSigner {
         URL_SAFE_NO_PAD.encode(bytes)
     }
 
-    /// Mint the content id for `content`: `BLAKE3(content) || MAC`.
-    ///
-    /// This single value is both the `content_blocks.hash_id` (the CAS dedup
-    /// key) and a valid, signed route id, so the Data Plane can address one
-    /// exact stored version directly by its hash. Identical content always
-    /// yields the identical id under a fixed secret — a deterministic, internal
-    /// version address bound to the deployment key.
     #[must_use]
     pub fn content_id(&self, content: &str) -> String {
         let digest = blake3::hash(content.as_bytes());
         self.assemble(*digest.as_bytes())
     }
 
-    /// Mint a fresh, unguessable id for a new editable snippet from 32 CSPRNG
-    /// bytes.
     #[must_use]
     pub fn random_id(&self) -> String {
         let mut prefix = [0u8; PREFIX_LEN];
@@ -160,31 +80,15 @@ impl IdSigner {
         self.assemble(prefix)
     }
 
-    /// Compute a strong ETag value for a mutable route's current version.
-    ///
-    /// The tag is `base64url(BLAKE3::keyed_hash(etag_key, target_hash_bytes ||
-    /// raw_query))` wrapped in RFC 9110 double-quotes, e.g. `"Fg3xkP9…"`. The
-    /// full 256-bit keyed hash is used: unlike the route-id MAC (truncated to
-    /// fit the fixed 64-char id format), an ETag is an opaque validator with no
-    /// length constraint, so there is no reason to discard hash bits.
-    /// The `etag_key` is derived under a context string distinct from the
-    /// route-id MAC key, so the permanent content-serving hash is never exposed.
-    ///
-    /// For immutable (content-addressed) ids the ETag is `"<id>"` — computed
-    /// directly by the delivery layer from the verified id, not through this
-    /// method.
     #[must_use]
     pub fn etag(&self, target_hash: &str, raw_query: &[u8]) -> String {
         String::from_utf8(self.etag_bytes(target_hash, raw_query).to_vec())
             .expect("ETag bytes are ASCII")
     }
 
-    /// Compute a quoted ETag into a fixed-size byte array suitable for an HTTP
-    /// header value. This is the allocation-free variant used by the Data Plane.
+    /// Array, not `String`: hot path allocates nothing.
     #[must_use]
     pub fn etag_bytes(&self, target_hash: &str, raw_query: &[u8]) -> [u8; ETAG_HEADER_LEN] {
-        // Stream both inputs through the hasher instead of heap-allocating a
-        // temporary Vec to concatenate them — equivalent output, one fewer alloc.
         let mut hasher = blake3::Hasher::new_keyed(&self.etag_key);
         hasher.update(target_hash.as_bytes());
         hasher.update(raw_query);
@@ -199,15 +103,7 @@ impl IdSigner {
         etag
     }
 
-    /// Verify that `id` carries a MAC this signer would produce.
-    ///
-    /// Decodes the id, recomputes the MAC over its prefix, and compares in
-    /// constant time. Returns `false` for any malformed, wrong-length, or
-    /// forged id. This is the Data Plane's stateless admission gate.
-    ///
-    /// The decode writes into a fixed-size stack array — no heap allocation is
-    /// performed, which matters at adversarial scale where this function runs
-    /// hundreds of thousands of times per second to reject forged ids.
+    /// Constant time. Array on stack: forged ids come in floods.
     #[must_use]
     pub fn verify(&self, id: &str) -> bool {
         let mut buf = [0u8; ID_BYTE_LEN];
@@ -222,10 +118,6 @@ impl IdSigner {
         expected.ct_eq(mac).into()
     }
 
-    /// Keyed MAC over an opaque pagination-cursor payload, truncated to
-    /// [`CURSOR_MAC_LEN`] bytes. The payload is arbitrary serialized cursor
-    /// state (a keyset position, not a capability), so this only needs to
-    /// resist tampering, not double as a routable id.
     #[must_use]
     pub fn sign_cursor(&self, payload: &[u8]) -> [u8; CURSOR_MAC_LEN] {
         let tag = blake3::keyed_hash(&self.cursor_key, payload);
@@ -234,8 +126,6 @@ impl IdSigner {
         mac
     }
 
-    /// Verify a pagination cursor's MAC in constant time. Returns `false` for
-    /// any wrong-length or forged tag.
     #[must_use]
     pub fn verify_cursor(&self, payload: &[u8], mac: &[u8]) -> bool {
         if mac.len() != CURSOR_MAC_LEN {
@@ -277,7 +167,6 @@ mod tests {
 
     #[test]
     fn content_id_is_deterministic_under_a_fixed_secret() {
-        // Permalink purity: identical text, identical id.
         let s = signer();
         assert_eq!(s.content_id("same bytes"), s.content_id("same bytes"));
     }
@@ -290,8 +179,6 @@ mod tests {
 
     #[test]
     fn content_id_and_random_id_share_one_format() {
-        // Both kinds of valid id are 64 URL-safe chars and verify under the
-        // same signer — they differ only in how the 32-byte prefix is chosen.
         let s = signer();
         let content = s.content_id("payload");
         let random = s.random_id();
@@ -318,7 +205,6 @@ mod tests {
     fn tampered_mac_is_rejected() {
         let s = signer();
         let id = s.random_id();
-        // Flip the final character to corrupt the MAC region.
         let mut chars: Vec<char> = id.chars().collect();
         let last = chars.len() - 1;
         chars[last] = if chars[last] == 'A' { 'B' } else { 'A' };
@@ -331,7 +217,6 @@ mod tests {
     fn tampered_prefix_is_rejected() {
         let s = signer();
         let id = s.content_id("original");
-        // Flip a leading character to corrupt the content prefix.
         let mut chars: Vec<char> = id.chars().collect();
         chars[0] = if chars[0] == 'A' { 'B' } else { 'A' };
         let forged: String = chars.into_iter().collect();
@@ -356,7 +241,6 @@ mod tests {
 
     #[test]
     fn key_derivation_separates_secrets() {
-        // Distinct secrets must yield distinct verification behaviour.
         let a = IdSigner::new("secretA-aaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         let b = IdSigner::new("secretB-bbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         let id = a.random_id();
@@ -411,8 +295,6 @@ mod tests {
 
     #[test]
     fn etag_does_not_equal_content_id() {
-        // The ETag key is distinct from the MAC key: the ETag value must not
-        // equal the content id even when the query is empty.
         let s = signer();
         let hash = s.content_id("payload");
         let tag_inner = s.etag(&hash, b"").trim_matches('"').to_owned();
@@ -461,9 +343,6 @@ mod tests {
 
     #[test]
     fn cursor_key_is_distinct_from_id_and_etag_keys() {
-        // The three domain-separated keys must not collide: a cursor MAC
-        // must not equal what the route-id MAC or ETag would produce for the
-        // same bytes.
         let s = signer();
         let payload = b"same-bytes";
         let cursor_mac = s.sign_cursor(payload);

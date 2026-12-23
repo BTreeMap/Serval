@@ -1,15 +1,4 @@
-//! The content-addressed storage repository.
-//!
-//! Every write that touches more than one table is one statement or one
-//! transaction, so the blob, the route pointer, and the history ledger can never
-//! drift out of sync. The repository upholds the system's hard invariants:
-//!
-//! * `content_blocks` is write-once (`ON CONFLICT DO NOTHING`); blocks are never
-//!   updated or deleted.
-//! * Creating a route appends version 1 to `pointer_history`; each update
-//!   appends exactly one further row. The ledger is never pruned.
-//! * Every snippet is an editable route; a content hash is itself a valid id,
-//!   so a specific stored version is addressable directly by its hash.
+//! Change to several tables = one statement or one transaction. Blocks are written once, ledger only grows.
 
 use sqlx::PgPool;
 
@@ -18,7 +7,6 @@ use super::models::{
     RouteId, RouteMeta, RouteSummary, User,
 };
 
-/// Parameters for creating a new route over a freshly stored content block.
 pub struct CreateRoute<'a> {
     pub id: RouteId,
     pub hash: ContentHash,
@@ -30,16 +18,14 @@ pub struct CreateRoute<'a> {
     pub editor_id: &'a str,
 }
 
-/// Partial route metadata update. `None` means "leave as-is"; `Some(None)`
-/// means "clear this nullable annotation".
+/// `None`: leave. `Some(None)`: clear.
 pub struct RouteMetadataPatch<'a> {
     pub content_type: Option<&'a str>,
     pub title: Option<Option<&'a str>>,
     pub description: Option<Option<&'a str>>,
 }
 
-/// Binds as `$2` to `$7`. Each field has a "set this field" flag, so that
-/// "clear to NULL" and "leave unchanged" stay apart in one query shape.
+/// Binds as `$2` to `$7`. Flag beside each value tells "clear" from "leave".
 macro_rules! set_metadata {
     () => {
         "content_type = CASE WHEN $2 THEN $3::varchar ELSE content_type END,
@@ -48,32 +34,23 @@ macro_rules! set_metadata {
     };
 }
 
-/// CAS repository over a shared PostgreSQL pool.
 #[derive(Clone)]
 pub struct Repository {
     pool: PgPool,
 }
 
-/// Inert default content type for blocks served without route metadata.
 const DEFAULT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 impl Repository {
-    /// Wrap a pool in the repository interface.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
 
-    /// Persist a content block and a new route pointing at it, recording the
-    /// initial version in the history ledger — all atomically.
-    ///
-    /// Returns `Ok(false)` if the route id already exists (the caller chose a
-    /// colliding alias, or re-created an identical permalink); in that case no
-    /// new history row is written.
+    /// False: id is taken, nothing was written.
     pub async fn create_route(&self, params: CreateRoute<'_>) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
 
-        // Write-once blob insert; identical content collapses to one row.
         sqlx::query(
             "INSERT INTO content_blocks (hash_id, content) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
@@ -107,7 +84,6 @@ impl Repository {
         .await?;
 
         if history_id.is_none() {
-            // Route already existed; leave the ledger untouched.
             tx.rollback().await?;
             return Ok(false);
         }
@@ -116,12 +92,7 @@ impl Repository {
         Ok(true)
     }
 
-    /// Apply an edit in one statement, so all of it is saved or none. New
-    /// content appends one row to the history ledger; metadata alone does not.
-    /// Returns `None` if the route does not exist.
-    ///
-    /// The caller computes the content id (`signer.content_id(content)`); the
-    /// repository stays key-free and never derives ids itself.
+    /// One statement: all is saved or nothing. Metadata alone adds no ledger row.
     pub async fn update_route(
         &self,
         id: &RouteId,
@@ -174,24 +145,7 @@ impl Repository {
         )
     }
 
-    /// The Data Plane read path, resolved in a single round trip.
-    ///
-    /// A verified id resolves one of two disjoint ways, written as two
-    /// primary-key probes under one `UNION ALL`:
-    ///
-    /// * **Live route** — the id owns a `routes` row, so its *current* content
-    ///   and presentation metadata are served and cached as
-    ///   [`CacheMode::Mutable`]: the owner may repoint it at any time.
-    /// * **Content hash** — the id is itself a stored block's `hash_id`, naming
-    ///   exactly one immutable version, served directly as
-    ///   [`CacheMode::Immutable`]. A block carries no presentation metadata, so
-    ///   the inert [`DEFAULT_CONTENT_TYPE`] is used (a cosmetic filename
-    ///   extension can still drive the response MIME downstream).
-    ///
-    /// The 256-bit id prefix (CSPRNG route id vs. `BLAKE3` content hash) makes
-    /// the two branches collision-free, so the query yields at most one row and
-    /// a live route always wins. Both branches are unique-index scans on `$1`,
-    /// so the plan is statistics-independent and stable at any data volume.
+    /// Id is live route or content hash, never both. One statement, two primary key probes.
     pub async fn fetch_for_delivery(
         &self,
         id: &RouteId,
@@ -230,8 +184,6 @@ impl Repository {
         }))
     }
 
-    /// Count the history rows recorded for a route. Used by the audit view and
-    /// by the infinite-ledger acceptance test.
     pub async fn history_count(&self, id: &RouteId) -> Result<i64, sqlx::Error> {
         let (count,) =
             sqlx::query_as::<_, (i64,)>("SELECT COUNT(*) FROM pointer_history WHERE route_id = $1")
@@ -241,8 +193,6 @@ impl Repository {
         Ok(count)
     }
 
-    /// Record a login: insert the user on first sight, otherwise refresh their
-    /// `last_seen_at`. The admin flag is never changed here — it is local state.
     pub async fn upsert_user(&self, id: &str) -> Result<User, sqlx::Error> {
         let row = sqlx::query_as::<
             _,
@@ -271,8 +221,6 @@ impl Repository {
         })
     }
 
-    /// Whether the given user currently holds the admin role. Unknown users are
-    /// treated as non-admins.
     pub async fn is_admin(&self, id: &str) -> Result<bool, sqlx::Error> {
         let row = sqlx::query_as::<_, (bool,)>("SELECT is_admin FROM users WHERE id = $1")
             .bind(id)
@@ -281,9 +229,6 @@ impl Repository {
         Ok(row.is_some_and(|(is_admin,)| is_admin))
     }
 
-    /// Set or clear a user's admin role locally, creating the user row if it
-    /// does not yet exist. This is the out-of-band escape hatch for providers
-    /// that cannot express an admin claim.
     pub async fn set_admin(&self, id: &str, is_admin: bool) -> Result<(), sqlx::Error> {
         sqlx::query(
             r"
@@ -298,7 +243,6 @@ impl Repository {
         Ok(())
     }
 
-    /// List all users holding the admin role, most recently seen first.
     pub async fn list_admins(&self) -> Result<Vec<User>, sqlx::Error> {
         let rows = sqlx::query_as::<
             _,
@@ -330,8 +274,6 @@ impl Repository {
             .collect())
     }
 
-    /// Fetch routing-layer metadata for a route (no content). Returns `None`
-    /// when the route does not exist.
     pub async fn fetch_route_meta(&self, id: &RouteId) -> Result<Option<RouteMeta>, sqlx::Error> {
         let row = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, Option<String>)>(
             "SELECT target_hash, content_type, title, description, owner_id FROM routes WHERE id = $1",
@@ -353,8 +295,6 @@ impl Repository {
         ))
     }
 
-    /// Fetch route metadata, the exact ledger count, and the newest bounded
-    /// history page in one round trip for the snippet detail endpoint.
     pub async fn fetch_route_detail_page(
         &self,
         id: &RouteId,
@@ -459,17 +399,7 @@ impl Repository {
         }))
     }
 
-    /// List a page of a user's routes, most recently changed first. The
-    /// "last changed" timestamp is read from the head of each route's history
-    /// ledger via a per-route `LATERAL` lookup, so the listing reflects
-    /// updates without the `routes` table carrying a mutable timestamp column.
-    ///
-    /// `after` is the `(updated_at, id)` keyset tuple of the last row the
-    /// caller already has — `None` fetches the first page. `fetch_limit`
-    /// should be the caller's page size *plus one*, so the caller can detect
-    /// whether another page follows without a second query. Both branches
-    /// share the same `ORDER BY`, so the two queries are guaranteed to agree
-    /// on row order at the page boundary.
+    /// `after`: last row caller has. `fetch_limit`: page plus one, which says whether more follows.
     pub async fn list_routes_for_owner_page(
         &self,
         owner_id: &str,
@@ -559,15 +489,7 @@ impl Repository {
             .collect())
     }
 
-    /// List a page of a route's version history, newest first.
-    ///
-    /// `after` is the `(changed_at, id)` keyset tuple of the last row the
-    /// caller already has — `None` fetches the first (newest) page.
-    /// `fetch_limit` should be the caller's page size *plus one*, matching the
-    /// same "fetch one extra to detect more" convention as
-    /// [`Self::list_routes_for_owner_page`]. The append-only ledger is never
-    /// truncated by this method — see [`Self::history_count`] for the exact
-    /// total.
+    /// As [`Self::list_routes_for_owner_page`].
     pub async fn list_history_page(
         &self,
         id: &RouteId,
@@ -620,10 +542,7 @@ impl Repository {
             .collect())
     }
 
-    /// Fetch the content of one historical version of a route, identified by
-    /// the version's content hash. Returns `None` unless that hash is a genuine
-    /// version of *this* route, so a caller can never read arbitrary content
-    /// through another route's id.
+    /// None unless hash is in this route's ledger.
     pub async fn fetch_version_content(
         &self,
         id: &RouteId,
@@ -647,10 +566,7 @@ impl Repository {
         Ok(row.map(|(content,)| content))
     }
 
-    /// Repoint a route at one of its own historical versions, appending the
-    /// restore to the ledger as a new version. Returns `Ok(false)` when `hash`
-    /// is not a known version of this route (or the route does not exist); the
-    /// content block is already stored, so none is inserted.
+    /// False unless hash is in this route's ledger.
     pub async fn restore_version(
         &self,
         id: &RouteId,

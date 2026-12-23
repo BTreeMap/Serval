@@ -1,9 +1,3 @@
-//! Serval binary entry point.
-//!
-//! Boots the two planes — the Control Plane (management API + embedded UI) and
-//! the Data Plane (public delivery) — over a shared PostgreSQL pool and a
-//! single in-memory delivery cache, or runs an offline admin-allowlist command.
-
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
@@ -70,16 +64,10 @@ async fn main() -> Result<()> {
         Command::Admin { action } => run_admin(&repo, action).await,
     }
 }
-/// Boot both planes and run until a shutdown signal arrives.
 async fn serve(config: Config, repo: Repository) -> Result<()> {
-    // Log every non-secret setting before any field is consumed so operators
-    // can confirm the active configuration from a single log bundle.
     log_startup_config(&config);
-    // One cache handle is shared by both planes: a Control Plane write evicts
-    // exactly what a Data Plane read would load.
+    // One for both planes: write evicts what read would load.
     let cache = DeliveryCache::new(config.cache_byte_budget);
-    // One signer derived from the deployment secret: the Control Plane mints
-    // signed ids, the Data Plane verifies them. Both must share the same key.
     let signer = crypto::IdSigner::new(&config.server_secret);
     let auth = std::sync::Arc::new(
         AuthService::new(config.auth)
@@ -87,10 +75,7 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
             .context("failed to initialize the auth service")?,
     );
 
-    // The public Data Plane reads through its own pool pinned to read-only
-    // transactions, so even a total compromise of the public plane cannot
-    // mutate storage — the write-capable pool stays exclusive to the Control
-    // Plane.
+    // Read-only pool: public plane cannot write, whatever happens to it.
     let delivery_pool =
         db::connect_read_only(&config.database_url, config.database_max_connections)
             .await
@@ -151,9 +136,7 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
     Ok(())
 }
 
-/// Bind the Data Plane listeners, one per worker thread and CPU. The kernel
-/// spreads new connections over them, and each worker serves the connections
-/// it accepted.
+/// Kernel spreads connections over them.
 fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener>> {
     let n = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -178,20 +161,14 @@ fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener
         sock.bind(addr)
             .with_context(|| format!("bind delivery socket to {addr}"))?;
         let listener = sock.listen(65535).context("listen on delivery socket")?;
-        // Detach from this runtime: the worker registers it with its own.
+        // Worker registers it with its own runtime.
         listeners.push(listener.into_std().context("detach delivery socket")?);
     }
     Ok(listeners)
 }
 
-/// Log all non-secret configuration fields before any are consumed.
-///
-/// Secrets (`DATABASE_URL`, `SERVAL_SERVER_SECRET`) are deliberately omitted.
-/// Every setting that has a non-obvious default, or that silently degrades
-/// security when left at its default, is logged at `WARN` level; everything
-/// else is `INFO`.
+/// Secrets are left out.
 fn log_startup_config(config: &Config) {
-    // ── Network ─────────────────────────────────────────────────────────
     tracing::info!(
         control_plane = %config.control_plane_addr,
         data_plane    = %config.data_plane_addr,
@@ -206,13 +183,11 @@ fn log_startup_config(config: &Config) {
         ),
     }
 
-    // ── Database ─────────────────────────────────────────────────────────
     tracing::info!(
         max_connections = config.database_max_connections,
         "database pool"
     );
 
-    // ── Cache ────────────────────────────────────────────────────────────
     let budget_mib = config.cache_byte_budget / (1024 * 1024);
     tracing::info!(
         byte_budget = config.cache_byte_budget,
@@ -220,7 +195,6 @@ fn log_startup_config(config: &Config) {
         "delivery cache"
     );
 
-    // ── Auth ─────────────────────────────────────────────────────────────
     match &config.auth {
         AuthConfig::None => tracing::warn!(
             "auth=none: all requests are trusted as a dev superuser; \
@@ -243,7 +217,6 @@ fn log_startup_config(config: &Config) {
     }
 }
 
-/// Execute an offline admin-allowlist command.
 async fn run_admin(repo: &Repository, action: AdminAction) -> Result<()> {
     match action {
         AdminAction::Promote { user_id } => {
@@ -273,7 +246,6 @@ async fn run_admin(repo: &Repository, action: AdminAction) -> Result<()> {
     Ok(())
 }
 
-/// Initialize structured logging, honoring `RUST_LOG` with an `info` default.
 fn init_tracing() {
     use tracing_subscriber::{EnvFilter, fmt};
 
@@ -281,7 +253,6 @@ fn init_tracing() {
     fmt().with_env_filter(filter).init();
 }
 
-/// Resolve once either Ctrl-C or SIGTERM is received.
 async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()

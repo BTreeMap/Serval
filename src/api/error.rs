@@ -1,15 +1,8 @@
-//! Control Plane HTTP error type.
-//!
-//! Handlers return [`ApiError`], which renders to a JSON body and the matching
-//! status code. Internal/database failures are logged with their full cause but
-//! never leaked to the client.
-
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
-/// A Control Plane error mapped to an HTTP status.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("{0}")]
@@ -39,8 +32,7 @@ impl ApiError {
     }
 }
 
-/// Convert database errors into opaque internal errors (cause is logged, never
-/// returned to the client).
+/// Cause goes to log, never to client.
 impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
         ApiError::Internal(anyhow::Error::new(err))

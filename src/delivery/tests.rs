@@ -1,5 +1,3 @@
-//! The Data Plane over real sockets, with a filled cache and no database.
-
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -24,7 +22,7 @@ struct Plane {
 
 impl Plane {
     async fn start() -> Self {
-        // Nothing listens on port 1, so a cache miss fails fast.
+        // Nothing listens there: miss fails fast.
         let pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(200))
             .connect_lazy("postgres://u:p@127.0.0.1:1/d")
@@ -52,7 +50,6 @@ impl Plane {
         }
     }
 
-    /// Cache `content` as a live route and return its id.
     async fn route(&self, content: &str, content_type: &str) -> String {
         let id = self.signer.random_id();
         let hash = self.signer.content_id(content);
@@ -61,7 +58,6 @@ impl Plane {
         id
     }
 
-    /// Cache `content` under its content id and return that id.
     async fn version(&self, content: &str) -> String {
         let id = self.signer.content_id(content);
         self.put(
@@ -139,7 +135,6 @@ impl Client {
         read
     }
 
-    /// Read one response. `bodiless` is true after `HEAD`.
     async fn read(&mut self, bodiless: bool) -> Response {
         let head_end = loop {
             if let Some(at) = self.pending.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -206,7 +201,6 @@ async fn serves_a_route_with_its_stored_type_and_a_strong_validator() {
     assert!(etag.starts_with('"') && etag.ends_with('"') && etag.len() == 45);
     assert_hardened(&response);
 
-    // Same connection, same validator: nothing is sent again.
     client
         .send(&format!(
             "GET /{id} HTTP/1.1\r\nIf-None-Match: {etag}\r\n\r\n"
@@ -218,7 +212,6 @@ async fn serves_a_route_with_its_stored_type_and_a_strong_validator() {
     assert_eq!(again.header("content-length"), None);
     assert_hardened(&again);
 
-    // No placeholder, so a query cannot change the body or its validator.
     client
         .send(&format!(
             "GET /{id}?a=1 HTTP/1.1\r\nIf-None-Match: {etag}\r\n\r\n"
@@ -249,7 +242,6 @@ async fn fills_placeholders_and_takes_the_type_from_the_file_name() {
     let unknown = client.get(&format!("/{id}/file.unknownext")).await;
     assert_eq!(unknown.header("content-type"), Some("text/plain"));
 
-    // The validator covers the query: it matches the same query only.
     let etag = response.header("etag").unwrap().to_owned();
     for (query, status) in [
         ("port=8080&host=a%20b&port=9090", 304),
@@ -268,8 +260,7 @@ async fn fills_placeholders_and_takes_the_type_from_the_file_name() {
 async fn a_long_rendered_body_arrives_whole() {
     let plane = Plane::start().await;
     let value = "v".repeat(9000);
-    // Pieces past the slice limit: short ones, values, and a literal too long
-    // to join, in the middle and at the end.
+    // Pieces past slice limit: short ones, values, and literals too long to join.
     let long = "L".repeat(STEP + 1);
     let part = |v: &str| {
         let short: String = (0..150).map(|i| format!("{i}={v};")).collect();
@@ -279,8 +270,7 @@ async fn a_long_rendered_body_arrives_whole() {
     let expected = part(&value);
     let mut client = plane.connect().await;
 
-    // Twice, so that the second is answered from the worker's own reference,
-    // and a short request after each to show the framing held.
+    // Second answer comes from worker's own reference. Short request behind each shows framing held.
     for _ in 0..2 {
         client
             .send(&format!(
@@ -303,7 +293,7 @@ async fn a_body_at_the_joining_limit_arrives_whole() {
     let plane = Plane::start().await;
     let value = "v".repeat(MAX_JOINED / 128);
     let mut client = plane.connect().await;
-    // The pieces after the first `MAX_PIECES` fill the limit, then pass it.
+    // They fill limit exactly, then pass it.
     for end in ["", "!"] {
         let source = format!("{}{}{end}", "{{a}}".repeat(MAX_PIECES), "{{v}}".repeat(128));
         let id = plane.route(&source, "text/plain").await;
@@ -355,9 +345,7 @@ async fn a_response_larger_than_the_socket_buffer_arrives_whole() {
     let id = plane.route(&template, "text/plain").await;
     let mut client = plane.connect().await;
 
-    // Three requests before the first read: no write can take a whole
-    // response, and the later two are answered from the worker's own
-    // reference, so both ways of resuming a write are used.
+    // Three before first read: no write takes whole response, and both ways to resume are used.
     let request = format!("GET /{id}?v=MIDDLE HTTP/1.1\r\n\r\n");
     client.send(&request.repeat(3)).await;
     for _ in 0..3 {
@@ -397,7 +385,7 @@ async fn a_content_id_is_immutable_and_its_own_validator() {
         Some("public, max-age=31536000, immutable")
     );
 
-    // Answered from the id alone: this content is not even cached.
+    // Not even cached.
     let uncached = plane.signer.content_id("never loaded");
     client
         .send(&format!(
@@ -472,7 +460,6 @@ async fn unknown_shapes_and_forged_ids_are_the_same_404() {
         assert_eq!(response.header("content-length"), Some("0"));
         assert_hardened(&response);
     }
-    // The connection survived every one of them.
     assert_eq!(client.get(&format!("/{id}")).await.body, "x");
 }
 
