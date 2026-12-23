@@ -17,6 +17,7 @@ import { messageOfRemote, valueOf } from "./lib/remote-data";
 import { useCursorPager } from "./lib/useCursorPager";
 import { useRemoteQuery } from "./lib/useRemoteQuery";
 import { Page } from "./Page";
+import { openSnippet } from "./open-snippet";
 import { loadPrefetched, prefetchKey, useHoverPrefetch } from "./prefetch";
 import { SnippetTile } from "./SnippetTile";
 import { titleOf } from "./title";
@@ -78,19 +79,19 @@ export function Home() {
 function Row({ snippet }: { snippet: SnippetSummary }) {
     const { id } = snippet;
     const navigate = useNavigate();
-    const warm = useHoverPrefetch(prefetchKey.snippetDetail(id), () => api.getSnippet(id));
+    const warm = useHoverPrefetch(prefetchKey.snippet(id), () => openSnippet(id));
     const url = deliveryUrl(id);
     return (
         <li className="row">
             <SnippetTile snippet={snippet} />
-            <Link {...warm} to={`/s/${id}`} className="what">
+            <Link {...warm} to={`/s/${id}`} state={snippet} className="what">
                 <span className="cut">{titleOf(snippet)}</span>
                 <span className="soft small cut">{day(Date.parse(snippet.updated_at))}</span>
             </Link>
             <span className="ends">
                 <CopyIcon text={url} label="Copy link" />
                 <Menu>
-                    <CopyItem text={() => api.getSnippet(id).then((s) => api.getVersion(id, s.history[0].target_hash)).then((v) => v.content)}>Copy text</CopyItem>
+                    <CopyItem text={() => openSnippet(id).then((s) => s.text)}>Copy text</CopyItem>
                     <MenuItem icon={ExternalLink} href={url}>
                         Open
                     </MenuItem>

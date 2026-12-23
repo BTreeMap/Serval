@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, setAuthToken, setDataPlaneUrl } from "./api";
 import { AuthContext, type AuthState, type Session } from "./auth-context";
+import { forgetAll } from "./lib/recent";
 import { beginAuthorizationFlow, completeAuthorizationFlow, selectBearerToken } from "./oidc";
 
 const TOKEN_KEY = "serval.token";
@@ -118,6 +119,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const signOut = useCallback(() => {
         localStorage.removeItem(TOKEN_KEY);
         setAuthToken(null);
+        forgetAll();
         setSettled((prev) =>
             prev === null ? prev : { ...prev, session: { ...prev.session, me: null } },
         );
