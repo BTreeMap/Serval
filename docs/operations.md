@@ -28,7 +28,9 @@ The image contains one static binary and a CA bundle, and runs as uid 65532 with
 | `oauth` | JWT in `Authorization: Bearer` | Any OpenID Connect provider |
 | `cloudflare` | JWT in `Cf-Access-Jwt-Assertion` | A dashboard behind Cloudflare Access |
 
-In both token modes Serval checks the signature, issuer, audience and expiry of the token against the provider's key set. It uses the RSA keys in this set and skips elliptic-curve keys, so the provider has to sign with an RSA algorithm such as RS256. Serval fetches the set at startup, and does not start without it. It fetches the set again when its lifetime has passed or when a token names an unknown key; a request that needs a refresh while the provider is unreachable gets 401.
+In both token modes Serval checks the signature, issuer, audience and expiry of the token against the provider's key set, and refuses a token that lacks one of these claims. Some providers leave the audience out of access tokens; configure them to include the value of `OAUTH_AUDIENCE`. Serval uses the RSA keys in the set and skips elliptic-curve keys, so the provider has to sign with an RSA algorithm such as RS256.
+
+Serval fetches the key set at startup, and does not start without it. It fetches the set again each time its lifetime has passed. If that fails, Serval keeps the keys it has and tries again every 30 seconds. A token that names an unknown key also causes a fetch, but at most one in 30 seconds, so a new key works after at most that time and forged tokens cannot flood the provider.
 
 A user is identified by the `sub` claim alone. The dashboard displays the `email` claim of the caller's own token, which Serval neither stores nor logs.
 

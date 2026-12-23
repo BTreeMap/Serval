@@ -2,6 +2,7 @@
 
 mod jwt;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::HeaderMap;
@@ -87,7 +88,7 @@ enum TokenSource {
 }
 
 struct JwtAuth {
-    validator: JwtValidator,
+    validator: Arc<JwtValidator>,
     source: TokenSource,
 }
 
