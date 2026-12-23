@@ -312,7 +312,7 @@ pub async fn create_snippet(
         // A random alias collided with an existing id — vanishingly unlikely.
         // Surface it so the client can simply retry.
         return Err(ApiError::Conflict(
-            "alias id collision, please retry".to_owned(),
+            "Serval could not create the link. Try again.".to_owned(),
         ));
     }
 
@@ -605,7 +605,7 @@ pub async fn restore_snippet(
     .await?;
     if !restored {
         return Err(ApiError::BadRequest(
-            "target_hash is not a version of this snippet".to_owned(),
+            "This version belongs to another snippet. Reload the page and try again.".to_owned(),
         ));
     }
 
@@ -641,7 +641,7 @@ fn normalize_annotation(
                 Ok(None)
             } else if trimmed.len() > max_len {
                 Err(ApiError::BadRequest(format!(
-                    "{field} exceeds {max_len} characters"
+                    "The {field} is longer than {max_len} bytes. Shorten it."
                 )))
             } else {
                 Ok(Some(trimmed))
@@ -660,12 +660,12 @@ fn normalize_content_type(requested: Option<String>) -> Result<String, ApiError>
 
     if value.len() > MAX_CONTENT_TYPE_LEN {
         return Err(ApiError::BadRequest(format!(
-            "content_type exceeds {MAX_CONTENT_TYPE_LEN} characters"
+            "The content type is longer than {MAX_CONTENT_TYPE_LEN} bytes. Shorten it."
         )));
     }
     if HeaderValue::from_str(&value).is_err() {
         return Err(ApiError::BadRequest(
-            "content_type is not a valid header value".to_owned(),
+            "Enter a content type, like text/plain.".to_owned(),
         ));
     }
     Ok(value)

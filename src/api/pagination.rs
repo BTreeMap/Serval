@@ -112,7 +112,7 @@ fn encode(payload: &CursorPayload, signer: &IdSigner) -> String {
 /// failed MAC, or invalid JSON all collapse to the same opaque `BadRequest` —
 /// the client never learns which check failed.
 fn decode(raw: &str, signer: &IdSigner) -> Result<CursorPayload, ApiError> {
-    const INVALID: &str = "invalid or expired pagination cursor";
+    const INVALID: &str = "This list is out of date. Reload the page.";
 
     let bytes = URL_SAFE_NO_PAD
         .decode(raw)

@@ -14,15 +14,15 @@ use serde::Serialize;
 pub enum ApiError {
     #[error("{0}")]
     BadRequest(String),
-    #[error("authentication required")]
+    #[error("Your sign-in has ended. Sign in again.")]
     Unauthorized,
-    #[error("insufficient permissions")]
+    #[error("Only an admin or the user who created this snippet can open or change it here.")]
     Forbidden,
-    #[error("not found")]
+    #[error("Serval has no snippet with this link.")]
     NotFound,
     #[error("{0}")]
     Conflict(String),
-    #[error("internal error")]
+    #[error("Serval could not finish this. Try again.")]
     Internal(#[from] anyhow::Error),
 }
 
