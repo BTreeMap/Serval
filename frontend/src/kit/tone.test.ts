@@ -16,8 +16,7 @@ test("one tone is the start of many, and none repeats", () => {
     }
 });
 
-// Pearson's test over 80,000 strings. The limits are exceeded by a fair hash once in 1,000 runs, and this
-// one always gives the same answer.
+// Pearson's test, 80,000 strings. Fair hash fails once in 1,000. This run is always the same.
 test("every tone and every ordered pair is equally likely", () => {
     const n = 80_000;
     for (const make of [String, (i: number) => `site-${i}.example`, (i: number) => `alias-${i.toString(36)}@duck.com`]) {
