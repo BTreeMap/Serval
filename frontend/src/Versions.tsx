@@ -11,11 +11,10 @@ import { useAuth } from "./auth-context";
 import { messageOf } from "./lib/errors";
 import type { Page } from "./lib/pagination";
 import { useCursorPager } from "./lib/useCursorPager";
-
-type TextOf = (hash: string) => Promise<string>;
+import { textOf } from "./open-snippet";
 
 // Newest first. A restore adds a version, so the snippet is read again and this list starts over.
-export function Versions({ detail, textOf, onRestored }: { detail: SnippetDetail; textOf: TextOf; onRestored: () => Promise<void> }) {
+export function Versions({ detail, onRestored }: { detail: SnippetDetail; onRestored: () => Promise<void> }) {
     const { id } = detail;
     const live = detail.history[0].target_hash;
     const first = useMemo<Page<HistoryItem>>(() => ({ items: detail.history, nextCursor: detail.history_next_cursor }), [detail]);
@@ -49,7 +48,7 @@ export function Versions({ detail, textOf, onRestored }: { detail: SnippetDetail
             {problem && <Note>{problem}</Note>}
             <ol>
                 {pager.items.map((v) => (
-                    <Version key={v.version_number} version={v} live={v.target_hash === live} textOf={textOf} busy={restoring === v.version_number} onRestore={restore} onError={setError} />
+                    <Version key={v.version_number} id={id} version={v} live={v.target_hash === live} busy={restoring === v.version_number} onRestore={restore} onError={setError} />
                 ))}
             </ol>
             {pager.nextCursor && (
@@ -63,10 +62,10 @@ export function Versions({ detail, textOf, onRestored }: { detail: SnippetDetail
     );
 }
 
-const Version = memo(function Version({ version: v, live, textOf, busy, onRestore, onError }: { version: HistoryItem; live: boolean; textOf: TextOf; busy: boolean; onRestore: (v: HistoryItem) => void; onError: (message: string) => void }) {
+const Version = memo(function Version({ id, version: v, live, busy, onRestore, onError }: { id: string; version: HistoryItem; live: boolean; busy: boolean; onRestore: (v: HistoryItem) => void; onError: (message: string) => void }) {
     const { me } = useAuth();
     const [text, setText] = useState<string | null>(null);
-    const show = () => void textOf(v.target_hash).then(setText, (e: unknown) => onError(messageOf(e)));
+    const show = () => void textOf(id, v.target_hash).then(setText, (e: unknown) => onError(messageOf(e)));
     const by = v.editor_id === me?.user_id ? undefined : v.editor_id;
 
     return (
@@ -96,7 +95,7 @@ const Version = memo(function Version({ version: v, live, textOf, busy, onRestor
                                     Hide text
                                 </MenuItem>
                             )}
-                            <CopyItem text={() => textOf(v.target_hash)}>Copy text</CopyItem>
+                            <CopyItem text={() => textOf(id, v.target_hash)}>Copy text</CopyItem>
                             <CopyItem text={deliveryUrl(v.target_hash)} icon={LinkIcon}>
                                 Copy link
                             </CopyItem>

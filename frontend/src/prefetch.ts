@@ -44,7 +44,7 @@ export const PREFETCH_DEFAULTS: PrefetchTuning = {
 /** Stable cache keys, namespaced so distinct resources never collide. */
 export const prefetchKey = {
     snippetsList: () => "snippets:list",
-    snippetDetail: (id: string) => `snippet:${id}`,
+    snippet: (id: string) => `snippet:${id}`,
 } as const;
 
 interface Entry {
