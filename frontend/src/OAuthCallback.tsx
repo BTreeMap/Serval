@@ -6,8 +6,7 @@ import { Note } from "#kit/Note.tsx";
 import { useAuth } from "./auth-context";
 import { serval } from "./face";
 
-// Where the identity provider sends the user back: trades the code for a token, then opens the dashboard.
-// It waits for the first probe, which fetches the OAuth settings that the trade needs.
+// Waits for first probe: trade needs OAuth settings it fetches.
 export function OAuthCallback() {
     const [params] = useSearchParams();
     const navigate = useNavigate();

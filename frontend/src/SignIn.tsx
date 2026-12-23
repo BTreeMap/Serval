@@ -11,7 +11,7 @@ export function SignIn() {
     const [error, setError] = useState<string | null>(null);
 
     const start = async () => {
-        // Cloudflare Access signs the user in on its own page, which a reload brings up.
+        // Reload brings up Cloudflare's own sign-in page.
         if (mode !== "oauth") return window.location.reload();
         setBusy(true);
         setError(null);

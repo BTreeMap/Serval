@@ -1,9 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// The production bundle is embedded into the Rust binary from `dist/`. During
-// development, `/api` is proxied to the Control Plane so the SPA and the live
-// backend share an origin without CORS friction.
+// Proxy: same origin in development, so no CORS.
 export default defineConfig({
     plugins: [react()],
     build: {

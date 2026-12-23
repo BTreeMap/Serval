@@ -1,13 +1,3 @@
-//! Shared JWKS-backed JWT validation.
-//!
-//! Both authentication providers Serval understands — a generic OAuth issuer and
-//! Cloudflare Access — present the same shape: a signed JWT whose key set is
-//! published at an HTTPS endpoint and rotated over time. This module owns that
-//! common machinery: a TTL-bounded JWKS cache, validation of signature, issuer,
-//! audience, and expiry, and a single forced refresh when a token references an
-//! unknown `kid` (the key-rotation path). A still-missing key after that refresh
-//! is a hard error rather than an infinite refresh loop.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,8 +9,6 @@ use serde::Deserialize;
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
 
-/// The validated subset of token claims Serval consumes. Signature, issuer,
-/// audience, and expiry are checked during decode; `sub` is mandatory.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Claims {
     pub sub: String,
@@ -28,7 +16,6 @@ pub struct Claims {
     pub email: Option<String>,
 }
 
-/// Validates JWTs against a cached JWKS for a fixed issuer and audience.
 pub struct JwtValidator {
     issuer: String,
     audience: String,
@@ -40,8 +27,6 @@ pub struct JwtValidator {
 }
 
 impl JwtValidator {
-    /// Build the validator and prime its JWKS cache so the first real request
-    /// does not pay refresh latency.
     pub async fn new(
         issuer: String,
         audience: String,
@@ -66,7 +51,6 @@ impl JwtValidator {
         Ok(validator)
     }
 
-    /// Validate a token and return its claims, refreshing JWKS if necessary.
     pub async fn validate(&self, token: &str) -> Result<Claims> {
         let header = decode_header(token).context("failed to parse token header")?;
         let kid = header
@@ -78,15 +62,12 @@ impl JwtValidator {
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&[&self.audience]);
-        // `exp` is required and checked by default in jsonwebtoken.
 
         let data = decode::<Claims>(token, key.as_ref(), &validation)
             .context("token failed signature, claim, or expiry validation")?;
         Ok(data.claims)
     }
 
-    /// Resolve a decoding key by `kid`, refreshing once on a cache miss or when
-    /// the TTL has elapsed.
     async fn decoding_key(&self, kid: &str) -> Result<Arc<DecodingKey>> {
         if self.cache_expired().await {
             debug!("JWKS cache expired; refreshing");
@@ -97,7 +78,7 @@ impl JwtValidator {
             return Ok(Arc::clone(key));
         }
 
-        // Unknown kid: a key rotation likely occurred. Refresh once more.
+        // Unknown key: issuer may have rotated.
         debug!(kid, "key id absent from JWKS cache; forcing refresh");
         self.refresh_keys().await?;
         self.keys
@@ -115,7 +96,6 @@ impl JwtValidator {
         }
     }
 
-    /// Fetch the JWKS and atomically replace the cached key set.
     async fn refresh_keys(&self) -> Result<()> {
         let jwks: JwkSet = self
             .client
@@ -152,8 +132,7 @@ impl JwtValidator {
         Ok(())
     }
 
-    /// Test-only constructor that injects a decoding key directly, bypassing the
-    /// network so token validation can be exercised offline.
+    /// No network in tests.
     #[cfg(test)]
     fn with_static_key(issuer: String, audience: String, kid: &str, key: DecodingKey) -> Self {
         let mut keys = HashMap::new();
@@ -175,7 +154,6 @@ struct JwkSet {
     keys: Vec<Jwk>,
 }
 
-/// A single JSON Web Key. Only the fields Serval supports are modeled.
 #[derive(Debug, Deserialize)]
 struct Jwk {
     kid: Option<String>,
@@ -296,8 +274,6 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_unknown_kid_without_network() {
-        // A token signed with a kid absent from the cache must fail closed
-        // rather than attempt (and here, succeed at) anything.
         let mut header = Header::new(Algorithm::HS256);
         header.kid = Some("rotated-away".to_owned());
         let token = encode(
@@ -311,13 +287,12 @@ mod tests {
             &EncodingKey::from_secret(SECRET).unwrap(),
         )
         .unwrap();
-        // Refresh will fail (no server), surfacing as an error — never a panic.
+        // Refresh fails: no server.
         assert!(validator().validate(&token).await.is_err());
     }
 
     #[test]
     fn rsa_jwk_builds_decoding_key() {
-        // Minimal well-formed RSA components (base64url) just need to parse.
         let n = URL_SAFE_NO_PAD.encode([0xC0u8; 256]);
         let jwk = Jwk {
             kid: Some("r1".to_owned()),

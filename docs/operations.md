@@ -14,7 +14,7 @@ The two planes can be exposed separately, and only the data plane has to be publ
 - It verifies a URL cryptographically before it touches the cache or the database.
 - Its database connections set `default_transaction_read_only`, so PostgreSQL itself refuses a write from this side.
 
-Neither listener terminates TLS or speaks HTTP/2, so each needs a reverse proxy or a tunnel in front of it that reaches Serval over HTTP/1.1.
+Neither listener terminates TLS or speaks HTTP/2, so each needs a reverse proxy or a tunnel in front of it that reaches Serval over HTTP/1.1. The compose file publishes both ports on `127.0.0.1` only, for a proxy on the same host.
 
 The image contains one static binary and a CA bundle, and runs as uid 65532 with a read-only root filesystem and no capabilities. It is built for `linux/amd64` and `linux/arm64`, and each [release](https://github.com/BTreeMap/Serval/releases) also has the binaries.
 
@@ -115,6 +115,8 @@ docker compose start serval
 
 ## Upgrades
 
+`docker compose pull` and `docker compose up -d` install the newest image of the main branch, or the release named by `SERVAL_IMAGE_TAG`.
+
 Serval applies its schema migrations when it starts and records them in the database. An older image refuses to start on a database that a newer one has migrated, so take a backup before an upgrade: restoring it is the only way back.
 
 ## Limits
@@ -133,7 +135,7 @@ A response can be larger than 2 MiB, because a value is copied into every placeh
 
 ## Configuration
 
-Serval reads environment variables, and a `.env` file in its working directory if there is one. A malformed value stops it at startup. [.env.example](../.env.example) is a starting point for running it without Docker.
+The compose file sets `DATABASE_URL` and passes every other variable in `.env` to Serval. `docker compose up -d` applies a change. Without Docker, Serval reads environment variables, and a `.env` file in its working directory if there is one. A malformed value stops it at startup.
 
 | Variable | Default | Meaning |
 |---|---|---|

@@ -1,9 +1,7 @@
-// What a snippet holds, read from its content type. A snippet stored as plain text, or as a type not listed
-// here, is judged by the extension in its title, such as "deploy.sh".
+// Unlisted type and plain text: extension in title decides, such as "deploy.sh".
 
 export type Kind = "text" | "shell" | "code" | "json" | "config" | "markup" | "style" | "table" | "prose" | "image" | "feed";
 
-// The types offered by name. Any other type can be typed in.
 export const CONTENT_TYPES: readonly { type: string; name: string; kind: Kind }[] = [
     { type: "text/plain; charset=utf-8", name: "Plain text", kind: "text" },
     { type: "text/markdown; charset=utf-8", name: "Markdown", kind: "prose" },

@@ -15,7 +15,6 @@ import { useAuth } from "./auth-context";
 import { messageOf } from "./lib/errors";
 import { moreVersions, reread, text, type OpenSnippet } from "./sources";
 
-// Newest first. Restore adds a version.
 export function Versions({ open: { detail, versions } }: { open: OpenSnippet }) {
     const { id } = detail;
     const live = detail.history[0].target_hash;

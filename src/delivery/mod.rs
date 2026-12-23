@@ -1,20 +1,5 @@
-//! The Data Plane: public snippet delivery over HTTP/1.1.
-//!
-//! One request costs one `recv`, one `writev` and no heap allocation when the
-//! snippet is cached and has no placeholder to fill. The steps, in order:
-//!
-//! 1. Parse the request head in place ([`http::parse`]).
-//! 2. Admission: the id must be well formed and carry a valid MAC. Anything
-//!    else is a `404` before any cache or database work.
-//! 3. A content id whose `If-None-Match` names it is a `304` at once.
-//! 4. Find the entry: the worker's own reference first, then the shared
-//!    cache. A miss loads on the runtime that owns the database connections
-//!    and is shared by concurrent requests.
-//! 5. Compare the validator, then answer `304`, or `200` with the body sent
-//!    as slices of the cached content and of the query values.
-//!
-//! With the worker's own reference, steps 4 and 5 and the `writev` are one
-//! synchronous call that writes no memory another core reads.
+//! Cached snippet without placeholder = one `recv`, one `writev`, no allocation.
+//! Malformed or forged id ends as `404` before cache or database work.
 
 mod http;
 
@@ -35,24 +20,16 @@ use crate::renderer::{Cursor, Values};
 use crate::state::DeliveryState;
 use http::{Fields, Parsed, Request, Status, Tag};
 
-/// How long a connection may sit between requests.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long a client may take to send one request head.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
-/// Body pieces sent as separate slices; further pieces are joined first.
+/// Pieces beyond are joined.
 const MAX_PIECES: usize = 64;
-/// Joined pieces up to this many bytes go out in one write: splitting them
-/// would only wake the reader more often. A longer write can outgrow the
-/// congestion window and then waits for ACKs, which the kernel handles only
-/// once every 16 segments, about 1 MiB, while a write runs.
+/// Up to here one write: splitting wakes reader more often. Longer one outgrows congestion window,
+/// and kernel handles ACKs only every 16 segments (1 MiB) while a write runs.
 const MAX_JOINED: usize = 1024 * 1024;
-/// Bytes joined for each write of a longer body. The kernel handles waiting
-/// ACKs when a write ends. Just under 64 KiB, so that each step fits in one TCP
-/// segment.
+/// End of write lets kernel handle ACKs. Below 64 KiB: one TCP segment.
 const STEP: usize = 60 * 1024;
 
-/// Accept connections on `listener` until `shutdown` resolves, then let open
-/// connections finish the request they are answering.
 pub async fn serve(
     listener: TcpListener,
     state: DeliveryState,
@@ -71,7 +48,7 @@ pub async fn serve(
                     tokio::spawn(connection(stream, state.clone(), stopped.clone(), open.clone()));
                 }
                 Err(error) => {
-                    // Usually out of file descriptors: give closes a moment.
+                    // Out of file descriptors, mostly: let some close.
                     tracing::warn!(%error, "data plane accept failed");
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -84,9 +61,7 @@ pub async fn serve(
     let _ = all_closed.recv().await;
 }
 
-/// Run one single-threaded [`serve`] loop per listener, each on its own
-/// thread. With one `SO_REUSEPORT` listener per CPU, a connection stays on the
-/// core that accepted it. Workers stop once `stop` turns true.
+/// `SO_REUSEPORT` listener per CPU: connection stays on core that accepted it.
 pub fn spawn_workers(
     listeners: Vec<std::net::TcpListener>,
     state: &DeliveryState,
@@ -127,13 +102,11 @@ async fn connection(
     let (mut start, mut filled) = (0, 0);
     let mut head = Vec::with_capacity(512);
     let mut draining = *stop.borrow();
-    // One timer per connection. It is re-armed when it fires early, not on
-    // every request, so a busy connection costs no timer work.
+    // Re-armed when it fires early, not per request.
     let mut deadline = Instant::now() + IDLE_TIMEOUT;
     let mut head_began: Option<Instant> = None;
     let timer = tokio::time::sleep_until(deadline);
-    // Made once: a new `changed` per request would take the lock that all
-    // connections of all workers share.
+    // Once: new `changed` takes lock that all workers share.
     let stopped = stop.changed();
     tokio::pin!(timer, stopped);
 
@@ -186,8 +159,7 @@ async fn connection(
 
         tokio::select! {
             biased;
-            // `read`, not `try_read`: after a short read tokio knows the
-            // socket is drained and skips the `recv` that would say so.
+            // `try_read` would cost one more `recv` to learn that socket is empty.
             read = stream.read(&mut buf[filled..]) => match read {
                 Ok(0) | Err(_) => return,
                 Ok(read) => filled += read,
@@ -203,7 +175,6 @@ async fn connection(
     }
 }
 
-/// Answer one request.
 async fn respond(
     stream: &TcpStream,
     state: &DeliveryState,
@@ -218,8 +189,7 @@ async fn respond(
     let Some((raw_id, filename)) = split_path(path) else {
         return plain(stream, head, Status::NotFound, close).await;
     };
-    // Shape first, then the keyed MAC: a forged or enumerated id stops here,
-    // and looks the same as one that does not exist.
+    // Forged id looks like unknown one.
     let Ok(id) = RouteId::parse(raw_id) else {
         return plain(stream, head, Status::NotFound, close).await;
     };
@@ -227,7 +197,7 @@ async fn respond(
         return plain(stream, head, Status::NotFound, close).await;
     }
 
-    // A content id is its own validator, so this needs no lookup.
+    // Content id validates itself: no lookup.
     let own = Tag::Id(id.as_bytes());
     if request
         .if_none_match
@@ -251,7 +221,6 @@ async fn respond(
         query,
         close,
     };
-    // The common case ends here: the worker's own reference, one `writev`.
     let first = state.cache.near(&id, |snippet| {
         reply.prepare(state, &ask, snippet);
         match stream.try_write_vectored(&reply.slices(snippet)) {
@@ -286,7 +255,6 @@ async fn respond(
     reply.send_rest(stream, &snippet).await
 }
 
-/// The parts of a request that shape its response.
 struct Ask<'r> {
     request: &'r Request<'r>,
     id: &'r RouteId,
@@ -301,32 +269,20 @@ enum Body {
     Rendered,
 }
 
-/// One response, held as what its slices point into. Preparing it and
-/// slicing it are apart so that the slices can be made again, without the
-/// work, when the first write did not take everything.
-///
-/// The first write takes the head, [`MAX_PIECES`] pieces and the pieces after
-/// them, joined, if they fit in [`MAX_JOINED`]. Otherwise it takes one
-/// [`STEP`] of them and the rest follows in such steps, so what a response
-/// holds does not grow with its length.
+/// Prepared once, sliced again when first write took only part.
+/// What one response holds does not grow with its length: long body goes out in [`STEP`]s.
 struct Reply<'r> {
     head: &'r mut Vec<u8>,
     values: Values<'r>,
-    /// Pieces beyond the ones sent as slices, joined.
     joined: Vec<u8>,
-    /// Where the body goes on after the first write, if it does.
     rest: Option<Cursor>,
     body: Body,
-    /// Bytes in the first write.
     total: usize,
 }
 
 impl<'r> Reply<'r> {
-    /// Decide the status and format the head: `304` when the validator
-    /// matches, else `200`.
     fn prepare(&mut self, state: &DeliveryState, ask: &Ask<'r>, snippet: &CachedSnippet) {
-        // The query changes the body only if there is a placeholder to
-        // fill. Otherwise the tag worked out at load is the tag.
+        // Without placeholder query changes nothing: tag from load holds.
         let rendered = !ask.query.is_empty() && !snippet.template.is_static();
         let keyed;
         let etag = match snippet.cache_mode {
@@ -412,8 +368,7 @@ impl<'r> Reply<'r> {
         };
     }
 
-    /// The head, then the body as slices of the cached content and of the
-    /// decoded values. Nothing is copied here.
+    /// Copies nothing.
     fn slices<'a>(
         &'a self,
         snippet: &'a CachedSnippet,
@@ -441,18 +396,16 @@ impl<'r> Reply<'r> {
         slices
     }
 
-    /// Send what the first write left of a long rendered body.
     async fn send_rest(&mut self, stream: &TcpStream, snippet: &CachedSnippet) -> io::Result<()> {
         let Some(mut cursor) = self.rest.take() else {
             return Ok(());
         };
         loop {
-            // A client that reads as fast as this writes never makes a write
-            // wait, so give the worker's other connections their turn here.
+            // Fast reader never makes write wait: give other connections their turn.
             tokio::task::yield_now().await;
             join_pieces(snippet, &self.values, &mut cursor, &mut self.joined, STEP);
             let step = if self.joined.is_empty() {
-                // At the end, or at a piece too long to join.
+                // End, or piece too long to join.
                 match snippet
                     .template
                     .next_piece(&snippet.content, &self.values, &mut cursor)
@@ -468,8 +421,6 @@ impl<'r> Reply<'r> {
     }
 }
 
-/// Fill `joined` with the pieces after `cursor`, up to `limit` bytes.
-/// Stops before a piece that does not fit.
 fn join_pieces(
     snippet: &CachedSnippet,
     values: &Values<'_>,
@@ -494,17 +445,13 @@ fn join_pieces(
     }
 }
 
-/// The cached entry for a verified id, loading it on a miss.
 async fn load(state: &DeliveryState, id: RouteId) -> Result<Arc<CachedSnippet>, Status> {
     enum Failure {
         NotFound,
         Database(sqlx::Error),
         Task(tokio::task::JoinError),
     }
-    // One cache lookup per request. moka counts every lookup toward a key's
-    // frequency, so a second one on each miss makes cold keys look popular
-    // and pushes warm ones out under memory pressure. The fetch and the work
-    // of building the entry run on the runtime that owns the database pool.
+    // One lookup per request: moka counts each toward key's frequency, second one per miss makes cold keys look popular.
     let loaded = state
         .cache
         .get_or_load(&id, || {
@@ -553,7 +500,6 @@ async fn not_modified(
     http::write_all(stream, &mut [IoSlice::new(head)]).await
 }
 
-/// A response with no body and no entity headers.
 async fn plain(
     stream: &TcpStream,
     head: &mut Vec<u8>,
@@ -569,7 +515,6 @@ async fn plain(
     http::write_all(stream, &mut [IoSlice::new(head)]).await
 }
 
-/// `/{id}` or `/{id}/{filename}`.
 fn split_path(path: &str) -> Option<(&str, Option<&str>)> {
     let rest = path.strip_prefix('/')?;
     match rest.split_once('/') {
@@ -579,17 +524,11 @@ fn split_path(path: &str) -> Option<(&str, Option<&str>)> {
     }
 }
 
-/// The type the file name's extension stands for. The name is cosmetic: it
-/// never affects which content is served.
 fn guess_mime(filename: &str) -> Option<mime_guess::Mime> {
     let name = percent_encoding::percent_decode_str(filename).decode_utf8_lossy();
     mime_guess::from_path(&*name).first()
 }
 
-/// Whether an `If-None-Match` value is exactly `"<id>"`.
-/// A content id never changes, so any cache may keep it for a year. A live
-/// route may be stored but must be revalidated: invalidation here cannot
-/// reach a cache in front of this server, and the strong ETag makes the
-/// check a cheap `304`.
+/// Eviction cannot reach caches in front of this server, so live route is revalidated.
 #[cfg(test)]
 mod tests;

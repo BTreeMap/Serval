@@ -1,10 +1,5 @@
-//! HTTP/1.1 on the wire for the Data Plane: read one request head, write one
-//! response. `httparse` does the parsing; this module decides what the plane
-//! accepts and formats what it sends.
-//!
-//! The plane serves `GET` and `HEAD` without request bodies. A request that
-//! announces a body is refused and its connection closed, so this server and a
-//! proxy in front of it can never disagree about where a request ends.
+//! HTTP/1.1 subset: `GET`, `HEAD`, no request body. Announced body is refused and connection closed,
+//! so no proxy in front can disagree about where request ends.
 
 use std::cell::Cell;
 use std::io::{self, IoSlice};
@@ -16,28 +11,24 @@ use tokio::net::TcpStream;
 use crate::crypto::{ETAG_HEADER_LEN, ID_LEN};
 use crate::db::models::CacheMode;
 
-/// Largest request head accepted.
 pub(super) const MAX_HEAD: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Sent on every response. Delivered bytes are untrusted, and query values are
-/// reflected into them, so no browser may sniff, run or embed them, or leak
-/// the capability URL as a referrer.
+/// Body is untrusted and has query values in it: browser must not sniff, run or embed it,
+/// or leak its address as referrer.
 const SECURITY_HEADERS: &[u8] = b"x-content-type-options: nosniff\r\n\
 referrer-policy: no-referrer\r\n\
 content-security-policy: default-src 'none'; sandbox\r\n";
 
 pub(super) struct Request<'b> {
     pub head_only: bool,
-    /// Origin-form target: path and optional query.
     pub target: &'b str,
     pub if_none_match: Option<&'b [u8]>,
     pub keep_alive: bool,
 }
 
 pub(super) enum Parsed<'b> {
-    /// A request and the number of bytes its head occupies.
     Complete(Request<'b>, usize),
     Partial,
     Refused(Status),
@@ -55,7 +46,7 @@ pub(super) enum Status {
 }
 
 impl Status {
-    /// Append the status line. Each arm has a fixed length.
+    /// Fixed lengths: copied in place, no `memcpy` call.
     fn write(self, out: &mut Vec<u8>) {
         match self {
             Status::Ok => out.extend_from_slice(b"HTTP/1.1 200 OK\r\n"),
@@ -73,17 +64,13 @@ impl Status {
     }
 }
 
-/// An entity tag, held at its fixed length.
 #[derive(Clone, Copy)]
 pub(super) enum Tag<'a> {
-    /// A content id; the tag is the id in quotes.
     Id(&'a [u8; ID_LEN]),
-    /// A quoted keyed hash of the content version and the query.
     Hash(&'a [u8; ETAG_HEADER_LEN]),
 }
 
 impl Tag<'_> {
-    /// Whether an `If-None-Match` value names this tag.
     pub(super) fn matches(self, value: &[u8]) -> bool {
         let value = value.trim_ascii();
         match self {
@@ -151,22 +138,17 @@ pub(super) fn parse(buf: &[u8]) -> Parsed<'_> {
     )
 }
 
-/// Header fields of one response, apart from those every response carries.
 #[derive(Default)]
 pub(super) struct Fields<'a> {
     pub content_type: Option<&'a [u8]>,
     pub cache: Option<CacheMode>,
     pub etag: Option<Tag<'a>>,
-    /// `None` omits the field, as a `304` does.
+    /// None: field is left out, as in `304`.
     pub content_length: Option<usize>,
     pub close: bool,
 }
 
-/// Format a response head into `out`, replacing its contents.
-///
-/// Text of a fixed length is appended as such, so the compiler copies it in
-/// place. Only the content type costs a call to `memcpy`, which in musl is
-/// slow for short runs.
+/// Fixed text is copied in place. Only content type calls `memcpy`, slow in musl for short runs.
 pub(super) fn head(out: &mut Vec<u8>, status: Status, fields: &Fields<'_>) {
     out.clear();
     status.write(out);
@@ -222,7 +204,7 @@ pub(super) fn head(out: &mut Vec<u8>, status: Status, fields: &Fields<'_>) {
 
 const DATE_LINE: usize = "date: Sun, 06 Nov 1994 08:49:37 GMT\r\n".len();
 
-/// The `date` field line, formatted at most once a second per thread.
+/// At most once a second per thread.
 fn date_line() -> [u8; DATE_LINE] {
     thread_local! {
         static CACHED: Cell<(u64, [u8; DATE_LINE])> = const { Cell::new((u64::MAX, [0; DATE_LINE])) };
@@ -241,8 +223,7 @@ fn date_line() -> [u8; DATE_LINE] {
     line
 }
 
-/// Write every slice, in order. Tries the socket first and waits only when
-/// its buffer is full, so the common case is one `writev` and no timer.
+/// Socket first, wait only when its buffer is full: no timer in common case.
 pub(super) async fn write_all(
     stream: &TcpStream,
     mut slices: &mut [IoSlice<'_>],

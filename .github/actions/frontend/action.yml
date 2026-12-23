@@ -21,9 +21,7 @@ runs:
       working-directory: frontend
       run: npm ci
 
-    # `npm run verify` is the same fold expressed in package.json, so the
-    # Dockerfile's frontend stage — which cannot use a composite action — runs
-    # exactly these checks too. Keep the two in step.
+    # Dockerfile runs `npm run verify` too: same checks in both.
     - name: Lint, test and build
       shell: bash
       working-directory: frontend

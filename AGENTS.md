@@ -2,15 +2,18 @@
 
 Serval = self-hosted snippet delivery. Rust server, React/Vite dashboard embedded via `rust-embed`, PostgreSQL 16+ only. One process, two listeners: Control Plane (axum; API and dashboard, `8080`) and Data Plane (own HTTP/1.1 loop; public `GET`/`HEAD` delivery, `3000`). Goal: answer snippet request from memory, never with content older than last edit.
 
-## Docs
+## Writing
 
-- README = front page for users and operators, humanized prose: what app is, pictures, first start, what user cannot undo, limits. No implementation detail. This file: what next code change needs, caveman.
+- README = front page for users and operators, short humanized prose: one sentence that defines app, pictures, first start, features, then what user cannot undo and limits. No implementation detail. This file: what next code change needs, caveman.
 - `docs/` = for experienced operator or engineer, register of systems paper: exact terms, each mechanism with its cost and consequence, each number with its conditions, sentences that connect cause and effect. No hype, no history. Same section names in all four apps, in this order, where app has subject: Deployment model, Authentication, Authorization, Storage, Backup and recovery, Upgrades, Limits, Configuration.
 - File names in `docs/` = one vocabulary for Lynx, Serval, Eider and Nuthatch. Lower case, hyphens, noun for subject, then variant: `operations.md` (deploy, access, recovery, configuration), `api.md` (endpoints), `performance.md` (design for speed), `measurement.md` (method), `benchmarks/<date>-<subject>.md` (one record), `screens-light.webp`, `screens-dark.webp` (README pictures). Title = app, then subject. New purpose = one new noun of same kind, added here in all four. Capitals only for names that tools look for: `README.md`, `AGENTS.md`, `LICENSE`.
 - README pictures = two phone screens (390x660 at 2x) side by side, rounded, transparent around, WebP quality 80. Example data only, and names from outside services in their real shape. Shown screen changes = both pictures change, same PR.
+- Text on screen, in CLI, log and errors = least that works: delete what screen already says, then word the rest. Standard term; no hype, no homely words ("bound to its hostname", not "belongs to it forever"). Heading, label = noun. Button = verb. Labels of one set = one shape. Full sentence only for note, question, error, log line. Error = what failed, then what to do. One name per thing. No dash, no "(s)", no "optional".
+- Comment = reason code cannot show: outside behavior, order, hazard, stored format, unit, measured cost. Every reader pays for it, and it goes stale unseen: try better name first. Caveman, one line, about ten words. Never restates name, type or next line. No banners. Same for doc comments, unless tool prints them (clap help).
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
-- New or changed environment variable: update `src/config.rs`, table in `docs/operations.md`, `.env.example` together.
+- Setup = `docker-compose.yml` and `.env`, same shape in Lynx, Serval, Eider and Nuthatch. Compose file needs no edit for a setting: it sets `DATABASE_URL`, stops with a reason when required variable is missing, passes all of `.env`. README shows one finished `.env`: secret, address, sign-in, each group with one line of comment above, never beside: `docker run --env-file` takes that for value. No `.env.example`: second copy goes stale.
+- New or changed environment variable: update `src/config.rs` and table in `docs/operations.md` together. Into README only if every deployment needs it.
 
 ## Principles
 
@@ -112,7 +115,6 @@ Ranked; earlier wins on conflict.
 - Runs on Linux only. No code, CI job or binary for another system.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Invalid states unrepresentable. Errors: `thiserror` types, `anyhow` at boundary, never swallowed. `ApiError::Internal` logs cause, returns opaque body.
-- Comments rare, caveman, one line if possible: only what code cannot say. No doc comments restating names.
 - Dependencies latest stable; no unused crate or feature. `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. Actions pinned to `v{major}`. `typescript` stays `~6.0` while `typescript-eslint` rejects 7.
 - Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`: change together. Node version in `Dockerfile` and `.github/actions/frontend/action.yml`: same.
 - `pprof` = dev-dependency; release binary never links it.
@@ -142,7 +144,7 @@ Ranked; earlier wins on conflict.
 - Only `ApiError` message reaches user (`messageOf`).
 - Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note tone="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted.
 - `lib/template-cost.ts` repeats two server facts: placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`). `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there. It scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
-- Visible text: plain words, name who does what, give number with its condition. Say `link`, not delivery URL. Error says what failed, then what to do next. No em or en dash, no `(s)` plural.
+- Say `link`, not delivery URL. Number on screen has its condition.
 - No client-side tracking.
 
 ## Commands
@@ -150,6 +152,7 @@ Ranked; earlier wins on conflict.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-features --all-targets -- -D warnings
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres SERVAL_SERVER_SECRET=$(openssl rand -hex 32) cargo run
 cargo test                                                                 # unit
 cargo test --features integration -- --test-threads=1                      # unit and acceptance, needs Docker
 docker build -t serval:dev . && .github/smoke.sh serval:dev                # image as shipped

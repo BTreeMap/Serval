@@ -1,35 +1,35 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: serval
-      POSTGRES_PASSWORD: serval
-      POSTGRES_DB: serval
-    ports:
-      - "127.0.0.1:5432:5432"
-    volumes:
-      - serval-pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U serval -d serval"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   serval:
     image: ghcr.io/btreemap/serval:${SERVAL_IMAGE_TAG:-latest}
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     env_file: .env
     environment:
       DATABASE_URL: postgres://serval:serval@postgres:5432/serval
-      SERVAL_SERVER_SECRET: ${SERVAL_SERVER_SECRET:?put one into .env, for example from openssl rand -hex 32}
+      SERVAL_SERVER_SECRET: ${SERVAL_SERVER_SECRET:?set it in .env to the output of openssl rand -hex 32}
     ports:
-      - "127.0.0.1:8080:8080"
-      - "3000:3000"
+      - 127.0.0.1:8080:8080 # dashboard and API
+      - 127.0.0.1:3000:3000 # snippets, public
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: serval
+      POSTGRES_PASSWORD: serval
+      POSTGRES_DB: serval
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # -h: socket answers while database is still being set up
+      test: pg_isready -h localhost -U serval
+      interval: 5s
+      start_period: 1m
+
 volumes:
-  serval-pgdata:
+  pgdata:

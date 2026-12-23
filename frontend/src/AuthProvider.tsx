@@ -11,25 +11,21 @@ const EMPTY_SESSION: Session = Object.freeze({ me: null, mode: null, oauthConfig
 // Token of last sign-in, on every request from start.
 setAuthToken(localStorage.getItem(TOKEN_KEY));
 
-/** Provides authentication state, keeping the bearer token across reloads.
- *
- *  One probe answers everything: with `AUTH_MODE=none`, and behind Cloudflare
- *  Access, it succeeds without a token. Its result is committed as one value,
- *  and `loading` is derived from whether the newest probe has settled. */
+/**
+ * One probe answers all: with `AUTH_MODE=none` or behind Cloudflare Access it needs no token.
+ * Its result is one value, so no screen sees half of it.
+ */
 export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [epoch, setEpoch] = useState(0);
     const [settled, setSettled] = useState<{ epoch: number; session: Session } | null>(null);
 
-    // Callers awaiting the probe their own `login` triggered.
+    // Those who wait for probe that their own `login` started.
     const waiters = useRef<(() => void)[]>([]);
 
     useEffect(() => {
         const controller = new AbortController();
         const { signal } = controller;
-        // Independent reads, so they go out together: the bootstrap metadata
-        // does not depend on the identity. Each absorbs its own failure — an
-        // anonymous caller failing `/api/me` is the normal signed-out path, not
-        // an error to propagate.
+        // Failing `/api/me` = signed out, no error.
         void Promise.all([
             api.authInfo(signal).catch(() => null),
             api.me(signal).catch(() => null),
@@ -44,8 +40,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 epoch,
                 session: {
                     me: identity,
-                    // A failed `authInfo` leaves the previously known mode and
-                    // OAuth config in place rather than blanking them.
+                    // Failed `authInfo` keeps what is known.
                     mode: info ? info.mode : (prev?.session.mode ?? null),
                     oauthConfig: info
                         ? (info.oauth ?? null)
@@ -61,7 +56,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return () => controller.abort();
     }, [epoch]);
 
-    /** Re-run the probe; resolves once the fresh result has been committed. */
+    /** Resolves once result is on screen. */
     const probe = useCallback(
         () =>
             new Promise<void>((resolve) => {
@@ -118,7 +113,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
     }, []);
 
-    // Memoized: every consumer re-renders when this object changes.
     const value = useMemo<AuthState>(
         () => ({
             me,

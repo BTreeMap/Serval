@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mostRepeatedKey, templateCost } from "./template-cost.ts";
 
-/** The obvious way to count, to check the fast one against. */
+/** Obvious way, checks fast one. */
 function countByRegex(text: string): Map<string, number> {
     const counts = new Map<string, number>();
     for (const [, key] of text.matchAll(/\{\{([A-Za-z0-9_]+)\}\}/g)) {

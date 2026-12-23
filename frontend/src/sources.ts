@@ -3,7 +3,6 @@ import { append, renew, type Pages } from "#kit/pages.ts";
 import { api, type HistoryItem, type SnippetDetail, type SnippetSummary } from "./api";
 import { messageOf } from "./lib/errors";
 
-// All that screens read. Failures: messages for people.
 const readable = (error: unknown): never => {
     throw new Error(messageOf(error));
 };
@@ -33,7 +32,7 @@ export const text = (id: string, hash: string): Source<string> => ({
     lasting: true,
 });
 
-// Snippet with its live text, as one: page is laid out once.
+// One source, so page is laid out once.
 export interface OpenSnippet {
     readonly detail: SnippetDetail;
     readonly versions: Pages<HistoryItem>;
@@ -58,14 +57,13 @@ export async function moreVersions(id: string, next: string): Promise<void> {
     extend(snippet(id), (open) => ({ ...open, versions: append(open.versions, next, page, byNumber) }));
 }
 
-// What page at this address needs.
 export function sourcesOf(path: string): readonly Source<unknown>[] {
     const [, page, id] = path.split("/");
     if (page === "s" && id) return [snippet(id)];
     return page ? [] : [snippets];
 }
 
-// After a change. List too: snippet moved to its top. If it fails, page says so.
+// List too: snippet moved to its top.
 export async function reread(id: string): Promise<void> {
     changed(snippets.key);
     await again(snippet(id)).catch(() => {});

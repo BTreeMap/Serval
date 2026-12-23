@@ -1,19 +1,5 @@
-//! Build orchestration for the embedded frontend.
-//!
-//! The Control Plane serves the React dashboard from `frontend/dist/`, which is
-//! baked into the binary by `rust-embed`. That directory therefore must exist
-//! and be current before the crate is compiled. This script builds it.
-//!
-//! Behavior:
-//! * By default it runs the production frontend build (`npm ci` when
-//!   `node_modules` is absent, then `npm run build`).
-//! * Set `SERVAL_SKIP_FRONTEND_BUILD=1` to skip the npm build entirely and use
-//!   whatever already exists in `frontend/dist/` — used by CI/Docker stages that
-//!   build the frontend in a dedicated step, and by `cargo` invocations on
-//!   machines without Node.
-//! * If the build is skipped (or `npm` is unavailable) and `frontend/dist/` is
-//!   missing, a minimal placeholder `index.html` is written so the crate still
-//!   compiles. A warning is emitted so the omission is visible.
+//! Builds `frontend/dist`, which `rust-embed` puts into binary.
+//! `SERVAL_SKIP_FRONTEND_BUILD=1`: takes `dist` as it is.
 
 use std::path::Path;
 use std::process::Command;
@@ -22,8 +8,6 @@ fn main() {
     let frontend = Path::new("frontend");
     let dist = frontend.join("dist");
 
-    // Rebuild whenever a frontend input changes. `dist` itself is watched so an
-    // out-of-band `npm run build` is also picked up.
     for path in [
         "frontend/src",
         "frontend/index.html",
@@ -37,7 +21,7 @@ fn main() {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=SERVAL_SKIP_FRONTEND_BUILD");
-    // sqlx::migrate! embeds migrations at compile time.
+    // `sqlx::migrate!` embeds them, cargo does not see it.
     println!("cargo:rerun-if-changed=migrations");
 
     let skip = std::env::var_os("SERVAL_SKIP_FRONTEND_BUILD").is_some();
@@ -62,7 +46,6 @@ fn main() {
     }
 }
 
-/// Run the production frontend build, installing dependencies if needed.
 fn build_frontend(frontend: &Path) -> Result<(), String> {
     let npm = std::env::var("NPM").unwrap_or_else(|_| "npm".to_owned());
 
@@ -74,7 +57,6 @@ fn build_frontend(frontend: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Run a command in `dir`, returning a readable error on failure.
 fn run(program: &str, args: &[&str], dir: &Path) -> Result<(), String> {
     let status = Command::new(program)
         .args(args)
@@ -89,8 +71,6 @@ fn run(program: &str, args: &[&str], dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Guarantee `dist/index.html` exists so `rust-embed` can compile even when the
-/// real build did not run.
 fn ensure_dist_exists(dist: &Path) {
     if dist.join("index.html").exists() {
         return;
@@ -107,7 +87,6 @@ fn ensure_dist_exists(dist: &Path) {
     }
 }
 
-/// Emit a build-script warning visible in `cargo build` output.
 fn warn(message: &str) {
     println!("cargo:warning={message}");
 }

@@ -29,7 +29,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      # Pull requests restore the cache; only pushes to main save it.
+      # Only main saves cache.
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-serval-rust
@@ -45,7 +45,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-features --all-targets -- -D warnings
 
-      # The acceptance suite starts its own PostgreSQL through Docker.
+      # Starts its own PostgreSQL.
       - name: Unit and acceptance tests
         run: cargo test --features integration -- --test-threads=1
 

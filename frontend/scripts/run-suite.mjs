@@ -1,20 +1,4 @@
-// Runs the test suite, refusing to succeed if it discovered nothing.
-//
-// `node --test` exits 0 when it finds no test files. That makes the runner a
-// silent no-op after a rename, a moved directory, or a change in Node's
-// discovery patterns — and since `npm run verify` chains lint && test && build,
-// a vacuous test step would let every workflow and the Docker image report a
-// green frontend while checking none of it. The same failure mode as an empty
-// glob making every assertion below it vacuously true.
-//
-// So: assert the suite still exists, then hand off to the real runner. `node
-// --test` is invoked with no arguments deliberately, so there is no shell glob
-// to expand.
-//
-// This file must NOT be named to match Node's own discovery patterns
-// (`test.mjs`, `*.test.mjs`, `*-test.mjs`, `test-*.mjs`, or anything under a
-// `test/` directory) or the runner picks up its own launcher and executes it as
-// a test case.
+// `node --test` exits 0 when it finds no test, so renamed folder would pass every gate. This fails.
 
 import { globSync } from "node:fs";
 import { spawnSync } from "node:child_process";

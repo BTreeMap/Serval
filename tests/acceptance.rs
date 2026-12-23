@@ -1,15 +1,4 @@
-//! End-to-end integration tests asserting Serval's four acceptance criteria.
-//!
-//! These are gated behind the `integration` feature so the default
-//! `cargo test` stays green on machines without Docker. Run them with:
-//!
-//! ```bash
-//! cargo test --features integration --test acceptance
-//! ```
-//!
-//! Each test boots an ephemeral PostgreSQL via `testcontainers`, runs both
-//! planes in-process on loopback ports over a *single shared cache* — exactly
-//! as the binary wires them — and drives them over real HTTP with `reqwest`.
+//! Both planes over HTTP, real PostgreSQL in Docker. Feature `integration` keeps plain `cargo test` free of Docker.
 #![cfg(feature = "integration")]
 
 use base64::Engine;
@@ -31,14 +20,12 @@ use testcontainers::{ContainerAsync, ImageExt};
 use testcontainers_modules::postgres::Postgres;
 use tokio::net::TcpListener;
 
-/// Oldest supported PostgreSQL; `docker-compose.yml` runs the same major.
+/// Oldest supported major.
 const POSTGRES_TAG: &str = "16-alpine";
 
-/// Deployment secret used by the test harness to key the route-id MAC.
 const TEST_ID_SECRET: &str = "acceptance-suite-id-signing-secret-please";
 
-/// A running Serval under test: both plane base URLs plus the container guard
-/// (dropping it tears down PostgreSQL).
+/// Drop stops PostgreSQL.
 struct Harness {
     control_base: String,
     data_base: String,
@@ -54,7 +41,6 @@ fn route(id: &str) -> RouteId {
 }
 
 impl Harness {
-    /// Boot PostgreSQL, connect, and serve both planes over a shared cache.
     async fn start() -> Self {
         let pg = Postgres::default()
             .with_tag(POSTGRES_TAG)
@@ -73,9 +59,7 @@ impl Harness {
             .expect("failed to connect and migrate");
         let repo = Repository::new(pool.clone());
 
-        // The single shared cache is the crux of acceptance criterion #1.
         let cache = DeliveryCache::new(32 * 1024 * 1024);
-        // One signer shared by both planes, exactly as the binary wires it.
         let signer = IdSigner::new(TEST_ID_SECRET);
         let auth = Arc::new(
             AuthService::new(AuthConfig::None)
@@ -111,7 +95,6 @@ impl Harness {
         }
     }
 
-    /// `POST /api/snippets`, returning the created route's JSON body.
     async fn create(&self, body: Value) -> Value {
         let resp = self
             .client
@@ -128,7 +111,6 @@ impl Harness {
         resp.json().await.expect("create json")
     }
 
-    /// `PATCH /api/snippets/{id}` with new content; asserts success.
     async fn update(&self, id: &str, content: &str) {
         let resp = self
             .client
@@ -144,7 +126,6 @@ impl Harness {
         );
     }
 
-    /// `PATCH /api/snippets/{id}` changing only the stored `content_type`.
     async fn update_content_type(&self, id: &str, content_type: &str) {
         let resp = self
             .client
@@ -160,7 +141,6 @@ impl Harness {
         );
     }
 
-    /// `PATCH /api/snippets/{id}` updating only the `title` annotation.
     async fn update_title(&self, id: &str, title: &str) {
         let resp = self
             .client
@@ -176,7 +156,6 @@ impl Harness {
         );
     }
 
-    /// `PATCH /api/snippets/{id}` updating only the `description` annotation.
     async fn update_description(&self, id: &str, description: &str) {
         let resp = self
             .client
@@ -192,7 +171,6 @@ impl Harness {
         );
     }
 
-    /// `GET /api/snippets/{id}`, returning the detail JSON body.
     async fn detail(&self, id: &str) -> Value {
         let resp = self
             .client
@@ -208,7 +186,6 @@ impl Harness {
         resp.json().await.expect("detail json")
     }
 
-    /// `GET /api/snippets/{id}/versions/{hash}`, returning the version JSON.
     async fn version(&self, id: &str, hash: &str) -> Value {
         let resp = self
             .client
@@ -227,7 +204,6 @@ impl Harness {
         resp.json().await.expect("version json")
     }
 
-    /// `POST /api/snippets/{id}/restore` repointing the snippet to `hash`.
     async fn restore(&self, id: &str, hash: &str) {
         let resp = self
             .client
@@ -243,8 +219,6 @@ impl Harness {
         );
     }
 
-    /// `GET /api/snippets` with optional query params, returning the raw
-    /// JSON envelope (`{ snippets, next_cursor, limit }`).
     async fn list(&self, query: &[(&str, &str)]) -> Value {
         let resp = self
             .client
@@ -257,8 +231,6 @@ impl Harness {
         resp.json().await.expect("list json")
     }
 
-    /// `GET /api/snippets` returning only the HTTP status, for asserting
-    /// invalid `limit`/`cursor` values are rejected.
     async fn list_status(&self, query: &[(&str, &str)]) -> reqwest::StatusCode {
         self.client
             .get(format!("{}/api/snippets", self.control_base))
@@ -269,8 +241,6 @@ impl Harness {
             .status()
     }
 
-    /// `GET /api/snippets/{id}/history` with optional query params, returning
-    /// the raw JSON envelope (`{ history, next_cursor, limit }`).
     async fn history_page(&self, id: &str, query: &[(&str, &str)]) -> Value {
         let resp = self
             .client
@@ -287,8 +257,6 @@ impl Harness {
         resp.json().await.expect("history page json")
     }
 
-    /// `GET /api/snippets/{id}/history` returning only the HTTP status, for
-    /// asserting invalid `limit`/`cursor` values are rejected.
     async fn history_status(&self, id: &str, query: &[(&str, &str)]) -> reqwest::StatusCode {
         self.client
             .get(format!("{}/api/snippets/{id}/history", self.control_base))
@@ -299,7 +267,6 @@ impl Harness {
             .status()
     }
 
-    /// `GET {data}/{path}` on the Data Plane, returning the body and headers.
     async fn deliver(&self, path: &str) -> (String, reqwest::header::HeaderMap) {
         let resp = self
             .client
@@ -317,8 +284,6 @@ impl Harness {
         (body, headers)
     }
 
-    /// `GET {data}/{path}` returning only the HTTP status, without asserting
-    /// success — used to prove forged ids are rejected.
     async fn deliver_status(&self, path: &str) -> reqwest::StatusCode {
         self.client
             .get(format!("{}/{path}", self.data_base))
@@ -328,8 +293,6 @@ impl Harness {
             .status()
     }
 
-    /// `GET {data}/{path}` with `If-None-Match: <etag>`, returning the full
-    /// response. Used to exercise the conditional-GET / 304 paths.
     async fn deliver_conditional(&self, path: &str, etag: &str) -> reqwest::Response {
         self.client
             .get(format!("{}/{path}", self.data_base))
@@ -339,8 +302,6 @@ impl Harness {
             .expect("conditional delivery request")
     }
 
-    /// A raw Control Plane request, returning only the status — used to
-    /// assert 4xx/404 boundaries without requiring a decodable success body.
     async fn raw_status(
         &self,
         method: reqwest::Method,
@@ -356,8 +317,6 @@ impl Harness {
         req.send().await.expect("request").status()
     }
 
-    /// `POST /api/snippets` returning only the status, for asserting
-    /// create-time validation failures without needing a success body.
     async fn create_status(&self, body: Value) -> reqwest::StatusCode {
         self.client
             .post(format!("{}/api/snippets", self.control_base))
@@ -369,7 +328,6 @@ impl Harness {
     }
 }
 
-/// Serve the Data Plane on an ephemeral loopback port in a task.
 async fn serve_data_plane(state: DeliveryState) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -379,7 +337,6 @@ async fn serve_data_plane(state: DeliveryState) -> String {
     format!("http://{addr}")
 }
 
-/// Bind an ephemeral loopback port and serve `router` on it in a task.
 async fn serve(router: axum::Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -391,10 +348,7 @@ async fn serve(router: axum::Router) -> String {
     format!("http://{addr}")
 }
 
-/// Serve a minimal JWKS document over HTTP containing one symmetric (`oct`)
-/// key, so [`AuthService::new`]'s real JWKS fetch has something genuine to
-/// validate against — no RSA keypair or `use_pem` machinery needed, since the
-/// JWKS parser already supports `"kty": "oct"` for exactly this purpose.
+/// `oct` key: no RSA key pair needed, validation is real.
 async fn start_jwks_server(secret: &[u8], kid: &str) -> String {
     let jwks = json!({
         "keys": [{
@@ -413,10 +367,7 @@ async fn start_jwks_server(secret: &[u8], kid: &str) -> String {
     format!("{}/jwks.json", serve(router).await)
 }
 
-/// A running Serval under test wired for real `AuthMode::Oauth` enforcement,
-/// backed by a self-hosted JWKS server — exercising the ownership/admin
-/// authorization boundary end-to-end, which `AuthConfig::None` (a fixed
-/// superuser identity) cannot reach at all.
+/// `AuthMode::None` is always admin, so ownership needs real tokens.
 struct OAuthHarness {
     control_base: String,
     client: reqwest::Client,
@@ -492,13 +443,10 @@ impl OAuthHarness {
         }
     }
 
-    /// Mint a valid, freshly-expiring JWT for `sub`.
     fn token(&self, sub: &str) -> String {
         self.token_with_exp(sub, chrono::Utc::now() + chrono::Duration::hours(1))
     }
 
-    /// Mint a JWT for `sub` with an explicit expiry, for testing the expired-
-    /// token boundary.
     fn token_with_exp(&self, sub: &str, exp: chrono::DateTime<chrono::Utc>) -> String {
         self.sign(json!({ "sub": sub, "exp": exp.timestamp() }))
     }
@@ -516,7 +464,6 @@ impl OAuthHarness {
         .expect("mint jwt")
     }
 
-    /// `POST /api/snippets` authenticated as `sub`; asserts success.
     async fn create_as(&self, sub: &str, body: Value) -> Value {
         let resp = self
             .client
@@ -534,8 +481,6 @@ impl OAuthHarness {
         resp.json().await.expect("create json")
     }
 
-    /// A raw Control Plane request authenticated as `sub` (or unauthenticated
-    /// if `None`), returning only the status.
     async fn status_as(
         &self,
         sub: Option<&str>,
@@ -556,8 +501,6 @@ impl OAuthHarness {
     }
 }
 
-/// Acceptance criterion #1: a Control Plane update is reflected on the very next
-/// Data Plane GET, proving the shared cache was evicted across tasks.
 #[tokio::test]
 async fn cross_thread_invalidation() {
     let h = Harness::start().await;
@@ -565,20 +508,16 @@ async fn cross_thread_invalidation() {
     let created = h.create(json!({ "content": "version one" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
 
-    // Warm the Data Plane cache with v1.
     let (body, _) = h.deliver(&id).await;
     assert_eq!(body, "version one");
 
-    // Update through the Control Plane.
     h.update(&id, "version two").await;
 
-    // The very next read must reflect v2.
     let (body, _) = h.deliver(&id).await;
     assert_eq!(body, "version two", "cache was not evicted on update");
 }
 
-/// The client disconnects while PostgreSQL commits its edit. The edit is saved,
-/// so the Data Plane must serve it.
+/// Client leaves while PostgreSQL commits: edit is saved, so it must be served.
 #[tokio::test]
 async fn an_edit_whose_client_left_is_served() {
     let h = Harness::start().await;
@@ -606,13 +545,11 @@ async fn an_edit_whose_client_left_is_served() {
     while h.repo.history_count(&route(&id)).await.unwrap() < 2 {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // Eviction follows the commit.
+    // Eviction follows commit.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(h.deliver(&id).await.0, "version two");
 }
 
-/// Acceptance criterion #2: known placeholders are substituted from the query
-/// string while unknown ones survive verbatim.
 #[tokio::test]
 async fn tolerant_rendering() {
     let h = Harness::start().await;
@@ -624,11 +561,6 @@ async fn tolerant_rendering() {
     assert_eq!(body, "{{uuid}} on 8080");
 }
 
-/// Acceptance criterion #3: a version's content hash is the signed content id
-/// `Base64URL(BLAKE3(content) || keyed-MAC)` — deterministic under the
-/// deployment secret and extension-independent — and the Data Plane serves that
-/// hash directly as an immutable version pointer. Permalinks are an internal
-/// content-addressing detail: snippets themselves are created with random ids.
 #[tokio::test]
 async fn content_addressed_delivery() {
     let h = Harness::start().await;
@@ -636,7 +568,6 @@ async fn content_addressed_delivery() {
     let content = "deterministic content";
     let expected = h.signer.content_id(content);
 
-    // A snippet is created with an unguessable, random id — never the hash.
     let created = h.create(json!({ "content": content })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     assert_eq!(id.len(), 64);
@@ -645,8 +576,6 @@ async fn content_addressed_delivery() {
         "snippet ids must be random, not the content id"
     );
 
-    // Its current version's hash IS the signed content id, and is itself a
-    // valid, MAC-bearing id.
     let detail = h.detail(&id).await;
     let hash = detail["history"][0]["target_hash"]
         .as_str()
@@ -659,8 +588,6 @@ async fn content_addressed_delivery() {
         "content hash must carry a valid MAC"
     );
 
-    // The Data Plane serves that hash directly, immutably cached. A cosmetic
-    // filename changes the served MIME but never the address.
     let (body, headers) = h.deliver(&format!("{hash}/snippet.json")).await;
     assert_eq!(body, content);
     assert_eq!(
@@ -677,8 +604,6 @@ async fn content_addressed_delivery() {
     );
 }
 
-/// Restoring repoints a snippet back to an earlier version's content and records
-/// the restore as a fresh ledger entry — history only ever grows.
 #[tokio::test]
 async fn restore_repoints_and_appends_history() {
     let h = Harness::start().await;
@@ -688,7 +613,6 @@ async fn restore_repoints_and_appends_history() {
 
     h.update(&id, "edited").await;
 
-    // History is newest-first: index 0 is "edited", the last is "original".
     let detail = h.detail(&id).await;
     let history = detail["history"].as_array().expect("history");
     assert_eq!(history.len(), 2);
@@ -698,16 +622,13 @@ async fn restore_repoints_and_appends_history() {
         .expect("original hash")
         .to_owned();
 
-    // The earlier version's content is still retrievable verbatim.
     let version = h.version(&id, &original_hash).await;
     assert_eq!(version["content"], json!("original"));
 
-    // Restore repoints the live snippet and the next Data Plane GET reflects it.
     h.restore(&id, &original_hash).await;
     let (body, _) = h.deliver(&id).await;
     assert_eq!(body, "original", "restore did not repoint the snippet");
 
-    // The restore appended a third ledger row — nothing was pruned.
     let detail = h.detail(&id).await;
     assert_eq!(
         detail["history_count"].as_u64(),
@@ -716,15 +637,11 @@ async fn restore_repoints_and_appends_history() {
     );
 }
 
-/// DoS mitigation: the Data Plane rejects ids that do not carry a valid keyed
-/// MAC — forged, enumerated, or signed by a different secret — with `404`,
-/// before any cache or database lookup. A genuine alias still serves `200`.
 #[tokio::test]
 async fn forged_ids_are_rejected_by_the_data_plane() {
     let h = Harness::start().await;
 
-    // A well-formed 64-char id whose prefix is attacker-chosen but whose MAC is
-    // wrong (all 'A's): correct shape, invalid signature.
+    // Right shape, wrong MAC.
     let forged = "A".repeat(64);
     assert_eq!(
         h.deliver_status(&forged).await,
@@ -732,7 +649,6 @@ async fn forged_ids_are_rejected_by_the_data_plane() {
         "an id with an invalid MAC must be rejected"
     );
 
-    // An id minted under a different secret must also fail verification here.
     let alien = IdSigner::new("a-totally-different-deployment-secret-xx").random_id();
     assert_eq!(
         h.deliver_status(&alien).await,
@@ -740,7 +656,6 @@ async fn forged_ids_are_rejected_by_the_data_plane() {
         "an id signed by another secret must be rejected"
     );
 
-    // A genuine, signed alias is admitted and served.
     let created = h.create(json!({ "content": "genuine" })).await;
     let id = created["id"].as_str().expect("id");
     assert!(h.signer.verify(id), "harness must mint valid ids");
@@ -748,8 +663,6 @@ async fn forged_ids_are_rejected_by_the_data_plane() {
     assert_eq!(body, "genuine");
 }
 
-/// Acceptance criterion #4: 100 updates to an alias yield exactly 101
-/// `pointer_history` rows (1 create + 100 updates), with no pruning.
 #[tokio::test]
 async fn infinite_ledger() {
     let h = Harness::start().await;
@@ -769,9 +682,6 @@ async fn infinite_ledger() {
     );
 }
 
-/// A `content_type`-only update is pure route metadata: it changes the stored
-/// MIME, takes effect on the next Data Plane GET (cache evicted), and records no
-/// new history row — the version ledger tracks content, not presentation.
 #[tokio::test]
 async fn content_type_update_is_metadata_only() {
     let h = Harness::start().await;
@@ -779,7 +689,6 @@ async fn content_type_update_is_metadata_only() {
     let created = h.create(json!({ "content": "{ \"k\": 1 }" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
 
-    // Warm the Data Plane cache with the default text/plain type.
     let (_, headers) = h.deliver(&id).await;
     assert_eq!(
         headers.get("content-type").and_then(|v| v.to_str().ok()),
@@ -787,10 +696,8 @@ async fn content_type_update_is_metadata_only() {
         "default stored content type should serve verbatim"
     );
 
-    // Repoint only the content type — no content field.
     h.update_content_type(&id, "application/json").await;
 
-    // The metadata is reflected on the route and on the very next read.
     let detail = h.detail(&id).await;
     assert_eq!(detail["content_type"], json!("application/json"));
     assert_eq!(
@@ -807,14 +714,10 @@ async fn content_type_update_is_metadata_only() {
     );
 }
 
-/// Title and description are un-historied annotations on the route. Setting,
-/// updating, and clearing them is reflected on the next detail fetch and on
-/// the listing, without ever appending a new row to the version ledger.
 #[tokio::test]
 async fn title_and_description_are_metadata_only() {
     let h = Harness::start().await;
 
-    // Create without annotations; both fields should be absent.
     let created = h.create(json!({ "content": "data" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     assert!(
@@ -826,7 +729,6 @@ async fn title_and_description_are_metadata_only() {
         "description should be null on creation"
     );
 
-    // Set title and description; detail and list should reflect them.
     h.update_title(&id, "My Snippet").await;
     h.update_description(&id, "A test snippet").await;
 
@@ -839,7 +741,6 @@ async fn title_and_description_are_metadata_only() {
         "annotation updates must not append a version"
     );
 
-    // Create with title+description inline at creation time.
     let created2 = h
         .create(json!({
             "content": "v1",
@@ -854,7 +755,6 @@ async fn title_and_description_are_metadata_only() {
         "leading/trailing whitespace should be stripped"
     );
 
-    // Updating title to empty string clears it (sets to null).
     let id2 = created2["id"].as_str().expect("id2").to_owned();
     h.update_title(&id2, "").await;
     let detail2 = h.detail(&id2).await;
@@ -863,7 +763,6 @@ async fn title_and_description_are_metadata_only() {
         "empty title update should clear the annotation"
     );
 
-    // Description remains unchanged after clearing only the title.
     assert_eq!(detail2["description"], json!("Trimmed"));
     assert_eq!(
         detail2["history_count"].as_u64(),
@@ -872,9 +771,6 @@ async fn title_and_description_are_metadata_only() {
     );
 }
 
-/// Every `200` delivery response carries a strong `ETag` header, and a repeat
-/// request with `If-None-Match` set to that value returns `304 Not Modified`
-/// with no body.
 #[tokio::test]
 async fn etag_and_conditional_get() {
     let h = Harness::start().await;
@@ -882,7 +778,6 @@ async fn etag_and_conditional_get() {
     let created = h.create(json!({ "content": "etag payload" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
 
-    // First GET: must carry an ETag.
     let (_, headers) = h.deliver(&id).await;
     let etag = headers
         .get("etag")
@@ -894,7 +789,6 @@ async fn etag_and_conditional_get() {
         "ETag must be a double-quoted strong validator, got {etag:?}"
     );
 
-    // Second GET with If-None-Match: must return 304 with no body.
     let resp = h.deliver_conditional(&id, &etag).await;
     assert_eq!(
         resp.status(),
@@ -905,8 +799,6 @@ async fn etag_and_conditional_get() {
     assert!(body.is_empty(), "304 must have no body");
 }
 
-/// After a content update, the old ETag is stale: a conditional GET with it
-/// returns `200` with the new body and a new ETag.
 #[tokio::test]
 async fn conditional_get_reflects_update() {
     let h = Harness::start().await;
@@ -923,7 +815,6 @@ async fn conditional_get_reflects_update() {
 
     h.update(&id, "after").await;
 
-    // INM with the old ETag must yield 200 with new content.
     let resp = h.deliver_conditional(&id, &old_etag).await;
     assert_eq!(
         resp.status(),
@@ -942,8 +833,6 @@ async fn conditional_get_reflects_update() {
     assert_ne!(old_etag, new_etag, "ETag must change when content changes");
 }
 
-/// Content-addressed (immutable) ids emit `ETag: "<id>"` and any conditional
-/// GET with that value returns `304` immediately — no cache or DB work needed.
 #[tokio::test]
 async fn immutable_etag_is_id_and_304_is_instant() {
     let h = Harness::start().await;
@@ -951,10 +840,8 @@ async fn immutable_etag_is_id_and_304_is_instant() {
     let content = "immutable content for etag test";
     let hash = h.signer.content_id(content);
 
-    // Populate the block via the normal creation path.
     h.create(json!({ "content": content })).await;
 
-    // Serve the content-addressed version to get its ETag.
     let (_, headers) = h.deliver(&hash).await;
     let etag = headers
         .get("etag")
@@ -962,14 +849,12 @@ async fn immutable_etag_is_id_and_304_is_instant() {
         .expect("ETag on immutable 200")
         .to_owned();
 
-    // The ETag for an immutable id is `"<id>"` — the id itself double-quoted.
     assert_eq!(
         etag,
         format!("\"{}\"", hash),
         "immutable ETag must equal the double-quoted id"
     );
 
-    // Conditional GET must return 304.
     let resp = h.deliver_conditional(&hash, &etag).await;
     assert_eq!(
         resp.status(),
@@ -978,9 +863,7 @@ async fn immutable_etag_is_id_and_304_is_instant() {
     );
 }
 
-/// `Cache-Control` for mutable routes is `no-cache`: a downstream cache may
-/// store the response but must revalidate via the strong ETag before reuse,
-/// because in-process invalidation cannot reach the edge.
+/// Eviction cannot reach caches in front, so they must ask.
 #[tokio::test]
 async fn cache_control_mutable_is_no_cache() {
     let h = Harness::start().await;
@@ -1000,9 +883,6 @@ async fn cache_control_mutable_is_no_cache() {
     );
 }
 
-/// `GET /api/snippets` returns pages of at most the requested `limit`, and
-/// walking `next_cursor` to the end visits every created route exactly once,
-/// with no duplicates or gaps — the keyset invariant a cursor must uphold.
 #[tokio::test]
 async fn list_snippets_pages_without_overlap() {
     let h = Harness::start().await;
@@ -1041,8 +921,6 @@ async fn list_snippets_pages_without_overlap() {
     );
 }
 
-/// Invalid `limit` and `cursor` values on `GET /api/snippets` are rejected
-/// with `400`, never silently clamped or ignored.
 #[tokio::test]
 async fn list_snippets_rejects_invalid_limit_and_cursor() {
     let h = Harness::start().await;
@@ -1069,10 +947,7 @@ async fn list_snippets_rejects_invalid_limit_and_cursor() {
     );
 }
 
-/// `GET /api/snippets/{id}` caps its embedded history page at `history_limit`,
-/// but `history_count` always reports the exact ledger total — proving the
-/// two numbers are computed independently rather than one deriving from the
-/// length of the returned page.
+/// Two numbers, counted apart.
 #[tokio::test]
 async fn snippet_detail_caps_history_page_but_reports_exact_count() {
     let h = Harness::start().await;
@@ -1103,10 +978,6 @@ async fn snippet_detail_caps_history_page_but_reports_exact_count() {
     assert_eq!(history[0]["version_number"], json!(13));
 }
 
-/// Paginating `GET /api/snippets/{id}/history` to the end visits every one of
-/// 101 ledger entries exactly once, and each entry's `version_number` stays
-/// stable and monotonically decreasing across page boundaries — the whole
-/// point of carrying `snapshot_total`/`loaded_count` inside the cursor.
 #[tokio::test]
 async fn history_pagination_covers_full_ledger_with_stable_version_numbers() {
     let h = Harness::start().await;
@@ -1117,7 +988,6 @@ async fn history_pagination_covers_full_ledger_with_stable_version_numbers() {
         h.update(&id, &format!("v{i}")).await;
     }
 
-    // First page comes from the detail endpoint.
     let detail = h.detail(&id).await;
     assert_eq!(detail["history_count"].as_u64(), Some(101));
     let mut version_numbers = Vec::new();
@@ -1127,7 +997,6 @@ async fn history_pagination_covers_full_ledger_with_stable_version_numbers() {
     assert_eq!(version_numbers[0], 101, "newest entry is version 101");
     assert_eq!(detail["history"][0]["is_current"], json!(true));
 
-    // Walk the rest via the dedicated history endpoint.
     let mut cursor = detail["history_next_cursor"]
         .as_str()
         .map(str::to_owned)
@@ -1160,17 +1029,13 @@ async fn history_pagination_covers_full_ledger_with_stable_version_numbers() {
     );
 }
 
-/// Invalid `limit` and `cursor` values on `GET /api/snippets/{id}/history` are
-/// rejected with `400`, and a cursor minted for the snippet-list endpoint is
-/// rejected as a type mismatch rather than silently misinterpreted.
 #[tokio::test]
 async fn history_page_rejects_invalid_limit_and_cursor() {
     let h = Harness::start().await;
 
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
-    // A second route ensures the list endpoint actually has a next page to
-    // mint a cursor from, so the cross-endpoint rejection below is exercised.
+    // Else list has no next page, so no cursor.
     h.create(json!({ "content": "other snippet" })).await;
 
     assert_eq!(
@@ -1189,7 +1054,6 @@ async fn history_page_rejects_invalid_limit_and_cursor() {
         "malformed cursor must be rejected"
     );
 
-    // A cursor minted for the snippet list must not type-check here.
     let list_page = h.list(&[("limit", "1")]).await;
     let list_cursor = list_page["next_cursor"]
         .as_str()
@@ -1201,15 +1065,7 @@ async fn history_page_rejects_invalid_limit_and_cursor() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Authorization boundary (requires real JWT identities; `AuthConfig::None`
-// always yields one fixed superuser and so cannot reach this boundary at all).
-// ---------------------------------------------------------------------------
-
-/// Ownership is a hard authorization boundary: a non-owner, non-admin caller
-/// must be rejected — with `403`, not `404` (existence is not hidden from a
-/// stranger, only access is) — from every read and write on someone else's
-/// snippet, and their own listing must never surface it.
+/// `403`, not `404`: existence is no secret, content is.
 #[tokio::test]
 async fn ownership_forbids_cross_user_access() {
     let h = OAuthHarness::start().await;
@@ -1253,7 +1109,6 @@ async fn ownership_forbids_cross_user_access() {
         );
     }
 
-    // Bob's own listing must not surface alice's snippet.
     let resp = h
         .client
         .get(format!("{}/api/snippets", h.control_base))
@@ -1270,9 +1125,6 @@ async fn ownership_forbids_cross_user_access() {
     );
 }
 
-/// The admin role is a global escape hatch: once granted (via the local users
-/// table, the out-of-band mechanism documented on `Repository::set_admin`), a
-/// caller may read and write any user's snippet, bypassing ownership.
 #[tokio::test]
 async fn admin_role_grants_cross_user_access() {
     let h = OAuthHarness::start().await;
@@ -1282,7 +1134,6 @@ async fn admin_role_grants_cross_user_access() {
         .await;
     let id = created["id"].as_str().expect("id").to_owned();
 
-    // Bob is an ordinary stranger until promoted.
     assert_eq!(
         h.status_as(
             Some("bob"),
@@ -1321,10 +1172,6 @@ async fn admin_role_grants_cross_user_access() {
     );
 }
 
-/// Every way a bearer token can fail to authenticate is rejected with `401`,
-/// never a `500` or a silent pass-through: absent credentials, a non-bearer
-/// scheme, an expired token, a token for the wrong audience, and a token whose
-/// `kid` is not present in the JWKS (even after the forced-refresh retry).
 #[tokio::test]
 async fn invalid_or_expired_tokens_are_rejected() {
     let h = OAuthHarness::start().await;
@@ -1418,7 +1265,6 @@ async fn invalid_or_expired_tokens_are_rejected() {
         "a token with an unrecognized key id must be rejected"
     );
 
-    // Sanity check: a genuinely valid token still authenticates.
     let resp = h
         .client
         .get(&me)
@@ -1432,13 +1278,6 @@ async fn invalid_or_expired_tokens_are_rejected() {
     assert_eq!(me_body["is_admin"], json!(false));
 }
 
-// ---------------------------------------------------------------------------
-// Not-found / bad-request boundaries.
-// ---------------------------------------------------------------------------
-
-/// Every read/write under `/api/snippets/{id}` on a well-formed but
-/// nonexistent id must `404` — never a `500`, and never silently treated as if
-/// the route existed.
 #[tokio::test]
 async fn not_found_sweep_for_nonexistent_route() {
     let h = Harness::start().await;
@@ -1482,10 +1321,6 @@ async fn not_found_sweep_for_nonexistent_route() {
     }
 }
 
-/// A structurally invalid route id (wrong length or illegal characters) is
-/// rejected at the validation boundary with `400`, distinct from the `404` a
-/// well-formed-but-unknown id receives — the client can tell "malformed
-/// request" from "not found" apart.
 #[tokio::test]
 async fn malformed_ids_are_bad_request_not_not_found() {
     let h = Harness::start().await;
@@ -1512,7 +1347,6 @@ async fn malformed_ids_are_bad_request_not_not_found() {
         );
     }
 
-    // A well-formed route id but a malformed hash segment/body field.
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id");
     assert_eq!(
@@ -1537,9 +1371,7 @@ async fn malformed_ids_are_bad_request_not_not_found() {
     );
 }
 
-/// A hash that is a genuine version of one route must never be readable or
-/// restorable through a *different* route's id — the CAS layer deduplicates
-/// storage, but the ledger's `route_id` scoping must still isolate routes.
+/// Blocks are shared between routes, ledgers are not.
 #[tokio::test]
 async fn version_and_restore_are_scoped_to_their_own_route() {
     let h = Harness::start().await;
@@ -1556,11 +1388,9 @@ async fn version_and_restore_are_scoped_to_their_own_route() {
     let b = h.create(json!({ "content": "route B v0" })).await;
     let b_id = b["id"].as_str().expect("id").to_owned();
 
-    // The hash genuinely is a version of route A.
     let v = h.version(&a_id, &a_original_hash).await;
     assert_eq!(v["content"], json!("route A v0"));
 
-    // But reading it through route B's id must 404 — it is not B's version.
     assert_eq!(
         h.raw_status(
             reqwest::Method::GET,
@@ -1572,7 +1402,6 @@ async fn version_and_restore_are_scoped_to_their_own_route() {
         "a hash belonging to another route must not be readable through this route's id"
     );
 
-    // And restoring B to it must be rejected as not-a-version-of-this-route.
     assert_eq!(
         h.raw_status(
             reqwest::Method::POST,
@@ -1585,8 +1414,6 @@ async fn version_and_restore_are_scoped_to_their_own_route() {
     );
 }
 
-/// A partial update must change something: a `PATCH` body with no recognized
-/// fields is rejected with `400` rather than silently succeeding as a no-op.
 #[tokio::test]
 async fn update_requires_at_least_one_field() {
     let h = Harness::start().await;
@@ -1605,8 +1432,6 @@ async fn update_requires_at_least_one_field() {
     );
 }
 
-/// An edit is saved whole or not at all: one bad field leaves the content, the
-/// ledger and what is delivered as they were.
 #[tokio::test]
 async fn an_edit_is_saved_whole_or_not_at_all() {
     let h = Harness::start().await;
@@ -1642,9 +1467,6 @@ async fn an_edit_is_saved_whole_or_not_at_all() {
     assert_eq!(h.deliver(&id).await.0, "v1");
 }
 
-/// Metadata validation (overlong or illegal-header `content_type`; overlong
-/// `title`/`description`) is enforced identically at creation and at update,
-/// and the exact length boundary is accepted rather than off-by-one rejected.
 #[tokio::test]
 async fn create_and_update_reject_invalid_metadata() {
     let h = Harness::start().await;
@@ -1687,7 +1509,7 @@ async fn create_and_update_reject_invalid_metadata() {
         "the same content_type validation must apply on update"
     );
 
-    // Exactly at the boundary (255 chars) must be accepted, not rejected.
+    // Longest allowed.
     let exact_title = "a".repeat(255);
     let boundary = h
         .create(json!({ "content": "boundary", "title": exact_title.clone() }))
@@ -1699,12 +1521,6 @@ async fn create_and_update_reject_invalid_metadata() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Content-addressing / ledger idempotence boundaries.
-// ---------------------------------------------------------------------------
-
-/// Empty content has no special-cased rejection: it is a legitimate, if
-/// degenerate, template and must round-trip through creation and delivery.
 #[tokio::test]
 async fn empty_content_is_permitted_and_deliverable() {
     let h = Harness::start().await;
@@ -1714,9 +1530,6 @@ async fn empty_content_is_permitted_and_deliverable() {
     assert_eq!(body, "", "empty content must be stored and served verbatim");
 }
 
-/// Two unrelated routes created with byte-identical content dedup to the same
-/// immutable content block, but remain fully independent routes: updating one
-/// must never affect the other.
 #[tokio::test]
 async fn identical_content_across_routes_shares_storage_but_stays_independent() {
     let h = Harness::start().await;
@@ -1753,9 +1566,6 @@ async fn identical_content_across_routes_shares_storage_but_stays_independent() 
     );
 }
 
-/// Repointing a route at content byte-identical to its current version is
-/// still a genuine update: it must append a ledger row like any other update,
-/// not be silently treated as a no-op.
 #[tokio::test]
 async fn updating_to_identical_content_still_appends_history() {
     let h = Harness::start().await;
@@ -1772,9 +1582,6 @@ async fn updating_to_identical_content_still_appends_history() {
     );
 }
 
-/// Restoring a route to its own current version is still a genuine restore:
-/// it must append a fresh ledger row, matching "every update appends," not be
-/// treated as a no-op because the target hash already matches.
 #[tokio::test]
 async fn restoring_current_version_still_appends_history() {
     let h = Harness::start().await;
@@ -1797,13 +1604,6 @@ async fn restoring_current_version_still_appends_history() {
     assert_eq!(detail2["history"][0]["target_hash"], json!(current_hash));
 }
 
-// ---------------------------------------------------------------------------
-// Pagination boundaries.
-// ---------------------------------------------------------------------------
-
-/// An owner with zero routes gets an empty page and no `next_cursor` — the
-/// degenerate zero-item boundary, distinct from every other pagination test
-/// which starts from at least one item.
 #[tokio::test]
 async fn empty_snippet_list_has_no_next_cursor() {
     let h = Harness::start().await;
@@ -1812,9 +1612,7 @@ async fn empty_snippet_list_has_no_next_cursor() {
     assert!(page["next_cursor"].is_null());
 }
 
-/// Requesting exactly as many rows as exist must not report a `next_cursor` —
-/// the classic off-by-one risk in a "fetch limit+1, truncate" pagination
-/// scheme, where the boundary is requesting precisely the remaining count.
+/// Off by one hides here: page plus one row is read.
 #[tokio::test]
 async fn list_snippets_exact_page_boundary_has_no_next_cursor() {
     let h = Harness::start().await;
@@ -1830,8 +1628,6 @@ async fn list_snippets_exact_page_boundary_has_no_next_cursor() {
     );
 }
 
-/// The same exact-boundary condition, for the embedded history page on the
-/// snippet detail endpoint.
 #[tokio::test]
 async fn history_exact_page_boundary_has_no_next_cursor() {
     let h = Harness::start().await;
@@ -1856,9 +1652,7 @@ async fn history_exact_page_boundary_has_no_next_cursor() {
     );
 }
 
-/// A cursor is stateless, MAC-protected pagination *position* — not a
-/// server-side consumed token — so replaying the same cursor value twice must
-/// yield byte-identical pages.
+/// Cursor is position, not single-use token.
 #[tokio::test]
 async fn pagination_cursor_is_idempotent_and_replayable() {
     let h = Harness::start().await;
@@ -1880,9 +1674,7 @@ async fn pagination_cursor_is_idempotent_and_replayable() {
     );
 }
 
-/// A cursor with a valid shape but a tampered MAC (as opposed to plainly
-/// malformed base64/JSON) must still be rejected with `400` — proving the MAC
-/// is actually checked, not just base64/JSON well-formedness.
+/// Valid shape, wrong MAC.
 #[tokio::test]
 async fn tampered_cursor_mac_is_rejected() {
     let h = Harness::start().await;
@@ -1907,11 +1699,7 @@ async fn tampered_cursor_mac_is_rejected() {
     );
 }
 
-/// A history cursor is not tagged with the route it was minted for — only
-/// with its endpoint *kind*. Replaying one route's history cursor against a
-/// *different* route's history endpoint must never surface rows outside that
-/// path route's own ledger: the `route_id` in the URL, not the cursor, is
-/// what scopes every returned row.
+/// Cursor names its kind, not its route: other route's cursor must show nothing foreign.
 #[tokio::test]
 async fn history_cursor_from_another_route_stays_scoped_to_the_path_route() {
     let h = Harness::start().await;
@@ -1964,13 +1752,7 @@ async fn history_cursor_from_another_route_stays_scoped_to_the_path_route() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Delivery hardening and rendering edge cases.
-// ---------------------------------------------------------------------------
-
-/// Every delivery response carries the hardened, content-agnostic security
-/// headers regardless of the stored content type — proving the defusing
-/// happens at the response-header layer, not by rewriting attacker content.
+/// Headers make content harmless, type stays as stored.
 #[tokio::test]
 async fn delivery_responses_carry_hardened_security_headers() {
     let h = Harness::start().await;
@@ -2001,8 +1783,6 @@ async fn delivery_responses_carry_hardened_security_headers() {
     );
 }
 
-/// A repeated query key is not a rendering hazard: `form_urlencoded`'s
-/// last-value-wins semantics apply, deterministically, end-to-end.
 #[tokio::test]
 async fn repeated_query_params_use_the_last_value() {
     let h = Harness::start().await;
@@ -2016,8 +1796,7 @@ async fn repeated_query_params_use_the_last_value() {
     );
 }
 
-/// The dashboard shows the email of the token. The database, dumped whole, has
-/// never seen it.
+/// Whole dump is searched for it.
 #[tokio::test]
 async fn email_is_shown_and_never_stored() {
     let h = OAuthHarness::start().await;
