@@ -410,7 +410,6 @@ impl OAuthHarness {
                 issuer: issuer.clone(),
                 audience: audience.clone(),
                 jwks_url,
-                jwks_cache_ttl: Duration::from_secs(300),
                 client_id: "test-client".to_owned(),
                 scopes: "openid".to_owned(),
                 redirect_uri: "http://localhost/callback".to_owned(),

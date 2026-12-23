@@ -19,6 +19,8 @@ pub struct Claims {
 
 /// Forged key ids cause at most one fetch in this time, and new key may wait this long.
 const PAUSE: Duration = Duration::from_secs(30);
+/// Withdrawn key stays valid this long at most, unless provider is down. New key does not wait for it.
+const RENEW: Duration = Duration::from_secs(3600);
 
 /// Known key never waits: lock on `keys` is held for lookup and swap only, not for fetch.
 pub struct JwtValidator {
@@ -33,12 +35,7 @@ pub struct JwtValidator {
 
 impl JwtValidator {
     /// Does not wait for provider: delivery must work without it.
-    pub fn new(
-        issuer: String,
-        audience: String,
-        jwks_url: String,
-        cache_ttl: Duration,
-    ) -> Result<Arc<Self>> {
+    pub fn new(issuer: String, audience: String, jwks_url: String) -> Result<Arc<Self>> {
         let client = Client::builder()
             .user_agent(concat!("serval-auth/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(5))
@@ -53,7 +50,7 @@ impl JwtValidator {
             keys: RwLock::default(),
             fetched: Mutex::default(),
         });
-        tokio::spawn(Arc::clone(&validator).keep_keys_fresh(cache_ttl));
+        tokio::spawn(Arc::clone(&validator).keep_keys_fresh());
         Ok(validator)
     }
 
@@ -89,11 +86,10 @@ impl JwtValidator {
         known()
     }
 
-    /// Withdrawn key is gone after `cache_ttl`.
-    async fn keep_keys_fresh(self: Arc<Self>, cache_ttl: Duration) {
+    async fn keep_keys_fresh(self: Arc<Self>) {
         loop {
             let fetched = Arc::clone(&self).refresh(Duration::ZERO).await;
-            tokio::time::sleep(if fetched { cache_ttl } else { PAUSE }).await;
+            tokio::time::sleep(if fetched { RENEW } else { PAUSE }).await;
         }
     }
 
