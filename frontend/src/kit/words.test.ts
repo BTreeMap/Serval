@@ -12,6 +12,6 @@ test("only a UUID or a hash is shortened", () => {
 
 test("the year shows only when it is not this one", () => {
     const now = new Date(2026, 11, 22).getTime();
-    assert.doesNotMatch(day(new Date(2026, 0, 1).getTime(), now), /2026/);
+    assert.ok(!/2026/.test(day(new Date(2026, 0, 1).getTime(), now)));
     assert.match(day(new Date(2025, 11, 31).getTime(), now), /2025/);
 });
