@@ -122,6 +122,7 @@ Ranked; earlier wins on conflict.
 - Look and small controls = `frontend/src/kit/`, same files as in Lynx and Eider. Read its `README.md` before any screen work. Change there = same change in all three. App's own CSS (`src/index.css`) stays tiny: new class only when kit has none. No Tailwind, no web font, no second icon set.
 - Import kit through `#kit/` (`imports` in `package.json`).
 - Icon = kind of snippet, from content type, else extension in title, else plain text (`lib/kinds.ts`). Nothing stored for it. Tone = which snippet, from its id.
+- Version mark = `Patches` from `target_hash`: same text, same mark. Editor shows on it only when someone else.
 - `Composer` = one form for new snippet and edit. Edit sends changed fields only (`changesFrom`): same text sent again = needless version.
 - User shows as email from `/api/me` for self, first 8 characters of id for others. Full id always copyable (`UserId`, menus).
 - `src/face.tsx` and `public/favicon.svg` hold same shapes; test compares them.
