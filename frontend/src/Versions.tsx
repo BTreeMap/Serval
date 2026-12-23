@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { Eye, EyeOff, Link as LinkIcon, Undo2 } from "lucide-react";
 import { Button, IconButton } from "#kit/Button.tsx";
-import { CopyItem, UserId } from "#kit/Copy.tsx";
+import { CopyItem, Slip, UserId } from "#kit/Copy.tsx";
 import { Menu, MenuItem } from "#kit/Menu.tsx";
 import { Note } from "#kit/Note.tsx";
 import { Patches } from "#kit/Tile.tsx";
@@ -66,19 +66,22 @@ const Version = memo(function Version({ version: v, textOf, busy, onRestore, onE
     const { me } = useAuth();
     const [text, setText] = useState<string | null>(null);
     const show = () => void textOf(v.target_hash).then(setText, (e: unknown) => onError(messageOf(e)));
-    const when = day(Date.parse(v.changed_at));
-    const mine = v.editor_id === me?.user_id;
+    const by = v.editor_id === me?.user_id ? undefined : v.editor_id;
 
     return (
         <li className="time">
-            <Patches id={v.target_hash} by={mine ? undefined : v.editor_id} />
+            <Patches id={v.target_hash} by={by} />
             <div className="grow">
                 <div className="line top">
                     <div className="grow">
-                        <p aria-label={`Version ${v.version_number}`}>
-                            {v.version_number} {v.is_current && <span className="small ok">Current</span>}
+                        <div className="line">
+                            <Slip text={v.target_hash} what="hash" />
+                            <span className="soft small">{day(Date.parse(v.changed_at))}</span>
+                        </div>
+                        <p className="soft small">
+                            Version {v.version_number}
+                            {by && <> by <UserId id={by} /></>}
                         </p>
-                        <div className="line soft small">{mine ? `You, ${when}` : <><UserId id={v.editor_id} />{when}</>}</div>
                     </div>
                     <span className="ends">
                         {!v.is_current && <IconButton label={`Restore version ${v.version_number}`} icon={Undo2} busy={busy} onClick={() => onRestore(v)} />}
