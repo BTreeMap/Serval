@@ -4,10 +4,11 @@ Serval = self-hosted snippet delivery. Rust server, React/Vite dashboard embedde
 
 ## Docs
 
-- README: users and operators, humanized prose, no implementation detail. This file: what next code change needs, caveman.
+- README = front page for users and operators, humanized prose: what app is, pictures, first start, what user cannot undo, limits. Commands, settings, caches = `docs/running.md`. Endpoints = `docs/api.md`. No implementation detail in any of them. This file: what next code change needs, caveman.
+- `docs/light.webp`, `docs/dark.webp` = README pictures: two phone screens (390x660 at 2x) side by side, rounded, transparent around, WebP quality 80. Example data only, and names from outside services in their real shape. Shown screen changes = both pictures change, same PR.
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
-- New or changed environment variable: update `src/config.rs`, README table, `.env.example` together.
+- New or changed environment variable: update `src/config.rs`, table in `docs/running.md`, `.env.example` together.
 
 ## Principles
 
