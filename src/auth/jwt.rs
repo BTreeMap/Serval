@@ -28,9 +28,26 @@ pub struct JwtValidator {
     audience: String,
     jwks_url: String,
     client: Client,
-    keys: RwLock<HashMap<String, Arc<DecodingKey>>>,
+    keys: RwLock<HashMap<String, Arc<Key>>>,
     /// Held during fetch, so that others who miss a key wait for its result.
     fetched: Mutex<Option<Instant>>,
+}
+
+/// Key with what it accepts, built once: not per request.
+struct Key {
+    key: DecodingKey,
+    checks: Validation,
+}
+
+impl Key {
+    fn new(key: DecodingKey, issuer: &str, audience: &str) -> Self {
+        let mut checks = Validation::new_for_family(key.family());
+        checks.set_issuer(&[issuer]);
+        checks.set_audience(&[audience]);
+        // Else claim that is missing passes.
+        checks.set_required_spec_claims(&["exp", "iss", "aud"]);
+        Self { key, checks }
+    }
 }
 
 impl JwtValidator {
@@ -65,18 +82,12 @@ impl JwtValidator {
             .await
             .ok_or_else(|| anyhow!("no JWKS entry for key id {kid:?}"))?;
 
-        let mut validation = Validation::new(header.alg);
-        validation.set_issuer(&[&self.issuer]);
-        validation.set_audience(&[&self.audience]);
-        // Else claim that is missing passes.
-        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
-
-        let data = decode::<Claims>(token, key.as_ref(), &validation)
+        let data = decode::<Claims>(token, &key.key, &key.checks)
             .context("token failed signature, claim, or expiry validation")?;
         Ok(data.claims)
     }
 
-    async fn decoding_key(self: &Arc<Self>, kid: &str) -> Option<Arc<DecodingKey>> {
+    async fn decoding_key(self: &Arc<Self>, kid: &str) -> Option<Arc<Key>> {
         let known = || self.keys.read().unwrap().get(kid).cloned();
         if let Some(key) = known() {
             return Some(key);
@@ -120,7 +131,7 @@ impl JwtValidator {
             .await
             .context("failed to parse JWKS response")?;
 
-        let mut new_keys: HashMap<String, Arc<DecodingKey>> = HashMap::new();
+        let mut new_keys = HashMap::new();
         for jwk in jwks.keys {
             let Some(kid) = jwk.kid.clone() else {
                 warn!("skipping JWKS entry without 'kid'");
@@ -128,6 +139,7 @@ impl JwtValidator {
             };
             match jwk.decoding_key() {
                 Ok(key) => {
+                    let key = Key::new(key, &self.issuer, &self.audience);
                     new_keys.insert(kid, Arc::new(key));
                 }
                 Err(e) => warn!(kid, error = %e, "skipping unusable JWKS entry"),
@@ -145,8 +157,8 @@ impl JwtValidator {
     /// No network in tests.
     #[cfg(test)]
     fn with_static_key(issuer: String, audience: String, kid: &str, key: DecodingKey) -> Arc<Self> {
-        let mut keys = HashMap::new();
-        keys.insert(kid.to_owned(), Arc::new(key));
+        let key = Key::new(key, &issuer, &audience);
+        let keys = HashMap::from([(kid.to_owned(), Arc::new(key))]);
         Arc::new(Self {
             issuer,
             audience,
