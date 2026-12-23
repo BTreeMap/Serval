@@ -410,7 +410,6 @@ impl OAuthHarness {
                 issuer: issuer.clone(),
                 audience: audience.clone(),
                 jwks_url,
-                jwks_cache_ttl: Duration::from_secs(300),
                 client_id: "test-client".to_owned(),
                 scopes: "openid".to_owned(),
                 redirect_uri: "http://localhost/callback".to_owned(),
@@ -1508,6 +1507,25 @@ async fn create_and_update_reject_invalid_metadata() {
         reqwest::StatusCode::BAD_REQUEST,
         "the same content_type validation must apply on update"
     );
+    for field in ["content", "title", "description", "content_type"] {
+        let mut new = json!({ "content": "x" });
+        new[field] = json!("a\0b");
+        assert_eq!(
+            h.create_status(new).await,
+            reqwest::StatusCode::BAD_REQUEST,
+            "NUL in {field} must be rejected at create"
+        );
+        assert_eq!(
+            h.raw_status(
+                reqwest::Method::PATCH,
+                &format!("/api/snippets/{id}"),
+                Some(&json!({ field: "a\0b" })),
+            )
+            .await,
+            reqwest::StatusCode::BAD_REQUEST,
+            "NUL in {field} must be rejected on update"
+        );
+    }
 
     // Longest allowed.
     let exact_title = "a".repeat(255);

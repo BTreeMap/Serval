@@ -35,6 +35,12 @@ impl ApiError {
 /// Cause goes to log, never to client.
 impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
+        // PostgreSQL text cannot hold NUL. It looks anyway: own scan would cost every new snippet.
+        if err.as_database_error().and_then(|e| e.code()).as_deref() == Some("22021") {
+            return ApiError::BadRequest(
+                "This text contains a NUL character. Remove it.".to_owned(),
+            );
+        }
         ApiError::Internal(anyhow::Error::new(err))
     }
 }

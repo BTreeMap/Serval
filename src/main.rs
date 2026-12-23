@@ -205,13 +205,11 @@ fn log_startup_config(config: &Config) {
             audience           = %s.audience,
             scopes             = %s.scopes,
             jwks_url           = %s.jwks_url,
-            jwks_cache_ttl_s   = s.jwks_cache_ttl.as_secs(),
             "auth=oauth"
         ),
         AuthConfig::Cloudflare(s) => tracing::info!(
             team_domain        = %s.team_domain,
             audience           = %s.audience,
-            certs_cache_ttl_s  = s.certs_cache_ttl.as_secs(),
             "auth=cloudflare"
         ),
     }

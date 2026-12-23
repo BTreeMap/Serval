@@ -1,5 +1,4 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::net::TcpSocket;
@@ -96,13 +95,10 @@ fn load_auth() -> Result<AuthConfig> {
             let scopes = env("OAUTH_SCOPES").unwrap_or_else(|| "openid profile email".to_owned());
             let redirect_uri = require("OAUTH_REDIRECT_URI")
                 .context("AUTH_MODE=oauth requires OAUTH_REDIRECT_URI")?;
-            let jwks_cache_ttl =
-                Duration::from_secs(parse_or("OAUTH_JWKS_CACHE_TTL_SECS", 300)?.max(60));
             Ok(AuthConfig::Oauth(OAuthSettings {
                 issuer,
                 audience,
                 jwks_url,
-                jwks_cache_ttl,
                 client_id,
                 scopes,
                 redirect_uri,
@@ -113,13 +109,9 @@ fn load_auth() -> Result<AuthConfig> {
                 .context("AUTH_MODE=cloudflare requires CLOUDFLARE_TEAM_DOMAIN")?;
             let audience = require("CLOUDFLARE_AUDIENCE")
                 .context("AUTH_MODE=cloudflare requires CLOUDFLARE_AUDIENCE")?;
-            // Access rotates keys slowly.
-            let certs_cache_ttl =
-                Duration::from_secs(parse_or("CLOUDFLARE_CERTS_CACHE_TTL_SECS", 86400)?.max(3600));
             Ok(AuthConfig::Cloudflare(CloudflareSettings {
                 team_domain,
                 audience,
-                certs_cache_ttl,
             }))
         }
     }

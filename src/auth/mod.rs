@@ -2,7 +2,7 @@
 
 mod jwt;
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
@@ -40,7 +40,6 @@ pub struct OAuthSettings {
     pub issuer: String,
     pub audience: String,
     pub jwks_url: String,
-    pub jwks_cache_ttl: Duration,
     pub client_id: String,
     pub scopes: String,
     pub redirect_uri: String,
@@ -59,7 +58,6 @@ pub struct OAuthFrontendConfig {
 pub struct CloudflareSettings {
     pub team_domain: String,
     pub audience: String,
-    pub certs_cache_ttl: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -87,7 +85,7 @@ enum TokenSource {
 }
 
 struct JwtAuth {
-    validator: JwtValidator,
+    validator: Arc<JwtValidator>,
     source: TokenSource,
 }
 
@@ -108,13 +106,8 @@ impl AuthService {
                     scopes: settings.scopes.clone(),
                     redirect_uri: settings.redirect_uri.clone(),
                 };
-                let validator = JwtValidator::new(
-                    settings.issuer,
-                    settings.audience,
-                    settings.jwks_url,
-                    settings.jwks_cache_ttl,
-                )
-                .await?;
+                let validator =
+                    JwtValidator::new(settings.issuer, settings.audience, settings.jwks_url)?;
                 (
                     AuthMode::Oauth,
                     Some(JwtAuth {
@@ -127,13 +120,7 @@ impl AuthService {
             AuthConfig::Cloudflare(settings) => {
                 let issuer = settings.team_domain.trim_end_matches('/').to_owned();
                 let certs_url = format!("{issuer}/cdn-cgi/access/certs");
-                let validator = JwtValidator::new(
-                    issuer,
-                    settings.audience,
-                    certs_url,
-                    settings.certs_cache_ttl,
-                )
-                .await?;
+                let validator = JwtValidator::new(issuer, settings.audience, certs_url)?;
                 (
                     AuthMode::Cloudflare,
                     Some(JwtAuth {

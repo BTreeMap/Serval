@@ -44,6 +44,7 @@ Ranked; earlier wins on conflict.
   - Route id prefix = 32 CSPRNG bytes.
 - Placeholder grammar `{{[a-zA-Z0-9_]+}}` is contract with stored templates. Key absent from query stays literal. Repeated query key: last value wins.
 - ETag key (`"serval delivery etag v1"`) and cursor key (`"serval pagination cursor mac v1"`) protect transient values; changing them breaks no stored data.
+- Input: take all that standard allows, and some drift: longer, padded, other case. Refuse only what no honest client sends, such as NUL, which PostgreSQL text cannot hold: 4xx, never 500, and honest requests pay nothing for check. Output: exactly as standard says.
 
 ## 2. Data Plane serves only verified ids, never stale content
 
@@ -79,7 +80,7 @@ Ranked; earlier wins on conflict.
 - Malformed id: Control Plane `400`, Data Plane `404`.
 - Cursor = `base64url(json ‖ 16-byte MAC)`, tagged by kind (`snippets_v1`, `history_v1`). Position, not capability: query still runs under caller's ownership check. Keyset only, never `OFFSET`. History cursor carries `snapshot_total` and `loaded_count` so `version_number` stays stable while ledger grows.
 - `Repository` holds no key: caller computes ids with `IdSigner`.
-- Tokens: `kid` required; signature, `iss`, `aud`, `exp` checked. Key set cached, refreshed on expiry or unknown `kid`. Key types `RSA` and `oct`.
+- Tokens: `kid` required; signature, `iss`, `aud`, `exp` checked, all required, since `jsonwebtoken` alone lets missing claim pass. Key set renewed in background, old keys stay if that fails; unknown `kid` = at most one fetch in 30 s, in task that client cannot cancel. Provider outage never stops start, never makes known key wait. Key types `RSA` and `oct`.
 
 ## 5. Hot path stays at its bound
 

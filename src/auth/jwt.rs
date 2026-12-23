@@ -1,13 +1,14 @@
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
 use reqwest::Client;
 use serde::Deserialize;
-use tokio::sync::RwLock;
-use tracing::{debug, warn};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
+use tracing::warn;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Claims {
@@ -16,87 +17,97 @@ pub struct Claims {
     pub email: Option<String>,
 }
 
+/// Forged key ids cause at most one fetch in this time, and new key may wait this long.
+const PAUSE: Duration = Duration::from_secs(30);
+/// Withdrawn key stays valid this long at most, unless provider is down. New key does not wait for it.
+const RENEW: Duration = Duration::from_secs(3600);
+
+/// Known key never waits: lock on `keys` is held for lookup and swap only, not for fetch.
 pub struct JwtValidator {
     issuer: String,
     audience: String,
     jwks_url: String,
-    cache_ttl: Duration,
     client: Client,
     keys: RwLock<HashMap<String, Arc<DecodingKey>>>,
-    last_refresh: RwLock<Option<Instant>>,
+    /// Held during fetch, so that others who miss a key wait for its result.
+    fetched: Mutex<Option<Instant>>,
 }
 
 impl JwtValidator {
-    pub async fn new(
-        issuer: String,
-        audience: String,
-        jwks_url: String,
-        cache_ttl: Duration,
-    ) -> Result<Self> {
+    /// Does not wait for provider: delivery must work without it.
+    pub fn new(issuer: String, audience: String, jwks_url: String) -> Result<Arc<Self>> {
         let client = Client::builder()
             .user_agent(concat!("serval-auth/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(5))
             .build()
             .context("failed to build HTTP client for JWT validation")?;
 
-        let validator = Self {
+        let validator = Arc::new(Self {
             issuer,
             audience,
             jwks_url,
-            cache_ttl,
             client,
-            keys: RwLock::new(HashMap::new()),
-            last_refresh: RwLock::new(None),
-        };
-        validator.refresh_keys().await?;
+            keys: RwLock::default(),
+            fetched: Mutex::default(),
+        });
+        tokio::spawn(Arc::clone(&validator).keep_keys_fresh());
         Ok(validator)
     }
 
-    pub async fn validate(&self, token: &str) -> Result<Claims> {
+    pub async fn validate(self: &Arc<Self>, token: &str) -> Result<Claims> {
         let header = decode_header(token).context("failed to parse token header")?;
         let kid = header
             .kid
             .ok_or_else(|| anyhow!("token header is missing 'kid'"))?;
 
-        let key = self.decoding_key(&kid).await?;
+        let key = self
+            .decoding_key(&kid)
+            .await
+            .ok_or_else(|| anyhow!("no JWKS entry for key id {kid:?}"))?;
 
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&[&self.audience]);
+        // Else claim that is missing passes.
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
 
         let data = decode::<Claims>(token, key.as_ref(), &validation)
             .context("token failed signature, claim, or expiry validation")?;
         Ok(data.claims)
     }
 
-    async fn decoding_key(&self, kid: &str) -> Result<Arc<DecodingKey>> {
-        if self.cache_expired().await {
-            debug!("JWKS cache expired; refreshing");
-            self.refresh_keys().await?;
+    async fn decoding_key(self: &Arc<Self>, kid: &str) -> Option<Arc<DecodingKey>> {
+        let known = || self.keys.read().unwrap().get(kid).cloned();
+        if let Some(key) = known() {
+            return Some(key);
         }
-
-        if let Some(key) = self.keys.read().await.get(kid) {
-            return Ok(Arc::clone(key));
-        }
-
-        // Unknown key: issuer may have rotated.
-        debug!(kid, "key id absent from JWKS cache; forcing refresh");
-        self.refresh_keys().await?;
-        self.keys
-            .read()
-            .await
-            .get(kid)
-            .cloned()
-            .ok_or_else(|| anyhow!("no JWKS entry for key id '{kid}'"))
+        // Issuer may have rotated. Task: client that leaves must not cancel fetch for all.
+        let _ = tokio::spawn(Arc::clone(self).refresh(PAUSE)).await;
+        known()
     }
 
-    async fn cache_expired(&self) -> bool {
-        match *self.last_refresh.read().await {
-            Some(at) => at.elapsed() > self.cache_ttl,
-            None => true,
+    async fn keep_keys_fresh(self: Arc<Self>) {
+        loop {
+            let fetched = Arc::clone(&self).refresh(Duration::ZERO).await;
+            tokio::time::sleep(if fetched { RENEW } else { PAUSE }).await;
         }
     }
 
-    async fn refresh_keys(&self) -> Result<()> {
+    /// Unless last one began less than `pause` ago. Old keys stay if it fails.
+    async fn refresh(self: Arc<Self>, pause: Duration) -> bool {
+        let mut last = self.fetched.lock().await;
+        if last.is_some_and(|at| at.elapsed() < pause) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        let fetched = self.fetch_keys().await;
+        if let Err(e) = &fetched {
+            warn!("could not fetch JWKS: {e:#}");
+        }
+        fetched.is_ok()
+    }
+
+    async fn fetch_keys(&self) -> Result<()> {
         let jwks: JwkSet = self
             .client
             .get(&self.jwks_url)
@@ -127,25 +138,23 @@ impl JwtValidator {
             bail!("JWKS response contained no usable keys");
         }
 
-        *self.keys.write().await = new_keys;
-        *self.last_refresh.write().await = Some(Instant::now());
+        *self.keys.write().unwrap() = new_keys;
         Ok(())
     }
 
     /// No network in tests.
     #[cfg(test)]
-    fn with_static_key(issuer: String, audience: String, kid: &str, key: DecodingKey) -> Self {
+    fn with_static_key(issuer: String, audience: String, kid: &str, key: DecodingKey) -> Arc<Self> {
         let mut keys = HashMap::new();
         keys.insert(kid.to_owned(), Arc::new(key));
-        Self {
+        Arc::new(Self {
             issuer,
             audience,
             jwks_url: "https://unused.example/jwks".to_owned(),
-            cache_ttl: Duration::from_secs(300),
             client: Client::new(),
             keys: RwLock::new(keys),
-            last_refresh: RwLock::new(Some(Instant::now())),
-        }
+            fetched: Mutex::new(Some(Instant::now())),
+        })
     }
 }
 
@@ -197,7 +206,7 @@ mod tests {
     const ISSUER: &str = "https://issuer.example";
     const AUDIENCE: &str = "serval";
 
-    fn validator() -> JwtValidator {
+    fn validator() -> Arc<JwtValidator> {
         let key = DecodingKey::from_secret(SECRET).unwrap();
         JwtValidator::with_static_key(ISSUER.to_owned(), AUDIENCE.to_owned(), KID, key)
     }
@@ -287,7 +296,6 @@ mod tests {
             &EncodingKey::from_secret(SECRET).unwrap(),
         )
         .unwrap();
-        // Refresh fails: no server.
         assert!(validator().validate(&token).await.is_err());
     }
 
