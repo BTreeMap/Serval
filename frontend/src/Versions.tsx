@@ -1,27 +1,24 @@
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { Eye, EyeOff, Link as LinkIcon, Undo2 } from "lucide-react";
-import { Button, IconButton } from "#kit/Button.tsx";
+import { ahead, get, type Source } from "#kit/answers.ts";
+import { IconButton } from "#kit/Button.tsx";
 import { CopyItem, Slip, UserId } from "#kit/Copy.tsx";
 import { Menu, MenuItem } from "#kit/Menu.tsx";
+import { More } from "#kit/More.tsx";
 import { Note } from "#kit/Note.tsx";
 import { Patches } from "#kit/Tile.tsx";
+import { Unroll } from "#kit/Unroll.tsx";
+import { useAnswer } from "#kit/useAnswer.ts";
 import { day } from "#kit/words.ts";
-import { api, deliveryUrl, type HistoryItem, type SnippetDetail } from "./api";
+import { api, deliveryUrl, type HistoryItem } from "./api";
 import { useAuth } from "./auth-context";
 import { messageOf } from "./lib/errors";
-import type { Page } from "./lib/pagination";
-import { useCursorPager } from "./lib/useCursorPager";
-import { textOf } from "./open-snippet";
+import { moreVersions, reread, text, type OpenSnippet } from "./sources";
 
-// Newest first. A restore adds a version, so the snippet is read again and this list starts over.
-export function Versions({ detail, onRestored }: { detail: SnippetDetail; onRestored: () => Promise<void> }) {
+// Newest first. Restore adds a version.
+export function Versions({ open: { detail, versions } }: { open: OpenSnippet }) {
     const { id } = detail;
     const live = detail.history[0].target_hash;
-    const first = useMemo<Page<HistoryItem>>(() => ({ items: detail.history, nextCursor: detail.history_next_cursor }), [detail]);
-    const pager = useCursorPager(
-        first,
-        useCallback((cursor: string, signal: AbortSignal) => api.listSnippetHistory(id, { cursor }, signal).then((r) => ({ items: r.history, nextCursor: r.next_cursor })), [id]),
-    );
     const [restoring, setRestoring] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -31,41 +28,34 @@ export function Versions({ detail, onRestored }: { detail: SnippetDetail; onRest
             setRestoring(version.version_number);
             try {
                 await api.restoreVersion(id, version.target_hash);
-                await onRestored();
+                await reread(id);
             } catch (e) {
                 setError(messageOf(e));
             } finally {
                 setRestoring(null);
             }
         },
-        [id, onRestored],
+        [id],
     );
 
-    const problem = error ?? (pager.more.tag === "failed" ? pager.more.message : null);
     return (
         <section className="group">
             <h2>Versions</h2>
-            {problem && <Note>{problem}</Note>}
+            {error && <Note>{error}</Note>}
             <ol>
-                {pager.items.map((v) => (
-                    <Version key={v.version_number} id={id} version={v} live={v.target_hash === live} busy={restoring === v.version_number} onRestore={restore} onError={setError} />
+                {versions.items.map((v) => (
+                    <Version key={v.version_number} id={id} version={v} live={v.target_hash === live} busy={restoring === v.version_number} onRestore={restore} />
                 ))}
             </ol>
-            {pager.nextCursor && (
-                <div className="line center">
-                    <Button busy={pager.more.tag === "loading"} onClick={pager.loadMore}>
-                        Show more
-                    </Button>
-                </div>
-            )}
+            <More next={versions.next} read={(next) => moreVersions(id, next)} />
         </section>
     );
 }
 
-const Version = memo(function Version({ id, version: v, live, busy, onRestore, onError }: { id: string; version: HistoryItem; live: boolean; busy: boolean; onRestore: (v: HistoryItem) => void; onError: (message: string) => void }) {
+const Version = memo(function Version({ id, version: v, live, busy, onRestore }: { id: string; version: HistoryItem; live: boolean; busy: boolean; onRestore: (v: HistoryItem) => void }) {
     const { me } = useAuth();
-    const [text, setText] = useState<string | null>(null);
-    const show = () => void textOf(id, v.target_hash).then(setText, (e: unknown) => onError(messageOf(e)));
+    const [shown, setShown] = useState(false);
+    const source = text(id, v.target_hash);
     const by = v.editor_id === me?.user_id ? undefined : v.editor_id;
 
     return (
@@ -85,25 +75,29 @@ const Version = memo(function Version({ id, version: v, live, busy, onRestore, o
                     </div>
                     <span className="ends">
                         {!live && <IconButton label={`Restore version ${v.version_number}`} icon={Undo2} busy={busy} onClick={() => onRestore(v)} />}
-                        <Menu>
-                            {text === null ? (
-                                <MenuItem icon={Eye} onSelect={show}>
-                                    Show text
-                                </MenuItem>
-                            ) : (
-                                <MenuItem icon={EyeOff} onSelect={() => setText(null)}>
-                                    Hide text
-                                </MenuItem>
-                            )}
-                            <CopyItem text={() => textOf(id, v.target_hash)}>Copy text</CopyItem>
+                        <Menu onOpen={() => ahead(source)}>
+                            <MenuItem icon={shown ? EyeOff : Eye} onSelect={() => setShown(!shown)}>
+                                {shown ? "Hide text" : "Show text"}
+                            </MenuItem>
+                            <CopyItem text={() => get(source)}>Copy text</CopyItem>
                             <CopyItem text={deliveryUrl(v.target_hash)} icon={LinkIcon}>
                                 Copy link
                             </CopyItem>
                         </Menu>
                     </span>
                 </div>
-                {text !== null && <pre className="paper mono">{text}</pre>}
+                {shown && <Text source={source} />}
             </div>
         </li>
     );
 });
+
+function Text({ source }: { source: Source<string> }) {
+    const { value, error } = useAnswer(source);
+    if (error) return <Note>{error}</Note>;
+    return (
+        <Unroll ready={value !== undefined} paper>
+            <pre className="paper mono">{value}</pre>
+        </Unroll>
+    );
+}

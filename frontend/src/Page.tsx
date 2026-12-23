@@ -4,22 +4,21 @@ import { ChevronLeft, Copy, LogOut } from "lucide-react";
 import { CopyItem } from "#kit/Copy.tsx";
 import { Menu, MenuItem } from "#kit/Menu.tsx";
 import { Avatar } from "#kit/Tile.tsx";
+import { readAhead } from "#kit/useAnswer.ts";
 import { shortId } from "#kit/words.ts";
-import { api } from "./api";
 import { useAuth } from "./auth-context";
-import { prefetchKey, useHoverPrefetch } from "./prefetch";
+import { sourcesOf } from "./sources";
 
 export function Page({ back, children }: { back?: string; children: ReactNode }) {
-    const warm = useHoverPrefetch(prefetchKey.snippetsList(), () => api.listSnippets());
     return (
         <div className="page">
             <header>
                 {back && (
-                    <Link {...warm} to={back} className="button icon back" title="Back" aria-label="Back">
+                    <Link {...readAhead(() => sourcesOf(back))} to={back} className="button icon back" title="Back" aria-label="Back">
                         <ChevronLeft size={24} aria-hidden />
                     </Link>
                 )}
-                <Link {...warm} to="/" className="app">
+                <Link {...readAhead(() => sourcesOf("/"))} to="/" className="app">
                     <img src="/favicon.svg" alt="" width={36} height={36} />
                     Serval
                 </Link>

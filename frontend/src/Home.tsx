@@ -1,41 +1,28 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ExternalLink, Link as LinkIcon, Pencil } from "lucide-react";
 import { Empty } from "#kit/Animal.tsx";
-import { Button } from "#kit/Button.tsx";
+import { ahead, changed, get } from "#kit/answers.ts";
 import { CopyButton, CopyIcon, CopyItem } from "#kit/Copy.tsx";
 import { Made } from "#kit/Made.tsx";
 import { Menu, MenuItem } from "#kit/Menu.tsx";
+import { More } from "#kit/More.tsx";
 import { Note } from "#kit/Note.tsx";
+import { Unroll } from "#kit/Unroll.tsx";
+import { readAhead, useAnswer } from "#kit/useAnswer.ts";
 import { day } from "#kit/words.ts";
-import { api, deliveryUrl, type SnippetListResponse, type SnippetResponse, type SnippetSummary } from "./api";
+import { api, deliveryUrl, type SnippetResponse, type SnippetSummary } from "./api";
 import { Composer } from "./Composer";
 import { serval } from "./face";
 import { EMPTY } from "./lib/draft";
-import type { Page as ListPage } from "./lib/pagination";
-import { messageOfRemote, valueOf } from "./lib/remote-data";
-import { useCursorPager } from "./lib/useCursorPager";
-import { useRemoteQuery } from "./lib/useRemoteQuery";
 import { Page } from "./Page";
-import { openSnippet } from "./open-snippet";
-import { loadPrefetched, prefetchKey, useHoverPrefetch } from "./prefetch";
 import { SnippetTile } from "./SnippetTile";
+import { moreSnippets, snippet as source, snippets } from "./sources";
 import { titleOf } from "./title";
-
-const toPage = (response: SnippetListResponse): ListPage<SnippetSummary> => ({ items: response.snippets, nextCursor: response.next_cursor });
-const nextPage = (cursor: string, signal: AbortSignal) => api.listSnippets({ cursor }, signal).then(toPage);
 
 export function Home() {
     const [made, setMade] = useState<SnippetResponse | null>(null);
-    const key = prefetchKey.snippetsList();
-    // A first read may use what a hover fetched. The read after a create must not: it could predate the snippet.
-    const list = useRemoteQuery(key, (signal, isRevalidation) =>
-        isRevalidation ? api.listSnippets({}, signal) : loadPrefetched(key, () => api.listSnippets({}, signal)),
-    );
-    // Keyed on the response, which a failed refresh keeps: the pages already loaded stay.
-    const response = valueOf(list.state);
-    const pager = useCursorPager(useMemo(() => response && toPage(response), [response]), nextPage);
-    const error = messageOfRemote(list.state) ?? (pager.more.tag === "failed" ? pager.more.message : null);
+    const { value: list, error } = useAnswer(snippets);
 
     return (
         <Page>
@@ -51,26 +38,24 @@ export function Home() {
                     action="Create"
                     onSave={async ({ title, description, content, contentType }) => {
                         setMade(await api.createSnippet({ content, content_type: contentType, title, description }));
-                        void list.refresh();
+                        changed(snippets.key);
                     }}
                 />
             )}
             <section className="group">
                 <h2>Snippets</h2>
                 {error && <Note>{error}</Note>}
-                {response && pager.items.length === 0 && <Empty face={serval}>No snippets yet</Empty>}
-                <ul className="list">
-                    {pager.items.map((s) => (
-                        <Row key={s.id} snippet={s} />
-                    ))}
-                </ul>
-                {pager.nextCursor && (
-                    <div className="line center">
-                        <Button busy={pager.more.tag === "loading"} onClick={pager.loadMore}>
-                            Show more
-                        </Button>
-                    </div>
+                {(list || !error) && (
+                    <Unroll ready={list !== undefined}>
+                        {list?.items.length === 0 && <Empty face={serval}>No snippets yet</Empty>}
+                        <ul className="list">
+                            {list?.items.map((s) => (
+                                <Row key={s.id} snippet={s} />
+                            ))}
+                        </ul>
+                    </Unroll>
                 )}
+                <More next={list?.next ?? null} read={moreSnippets} />
             </section>
         </Page>
     );
@@ -79,19 +64,18 @@ export function Home() {
 function Row({ snippet }: { snippet: SnippetSummary }) {
     const { id } = snippet;
     const navigate = useNavigate();
-    const warm = useHoverPrefetch(prefetchKey.snippet(id), () => openSnippet(id));
     const url = deliveryUrl(id);
     return (
         <li className="row">
             <SnippetTile snippet={snippet} />
-            <Link {...warm} to={`/s/${id}`} state={snippet} className="what">
+            <Link {...readAhead(() => [source(id)])} to={`/s/${id}`} state={snippet} className="what">
                 <span className="cut">{titleOf(snippet)}</span>
                 <span className="soft small cut">{day(Date.parse(snippet.updated_at))}</span>
             </Link>
             <span className="ends">
                 <CopyIcon text={url} label="Copy link" />
-                <Menu>
-                    <CopyItem text={() => openSnippet(id).then((s) => s.text)}>Copy text</CopyItem>
+                <Menu onOpen={() => ahead(source(id))}>
+                    <CopyItem text={() => get(source(id)).then((open) => open.text)}>Copy text</CopyItem>
                     <MenuItem icon={ExternalLink} href={url}>
                         Open
                     </MenuItem>

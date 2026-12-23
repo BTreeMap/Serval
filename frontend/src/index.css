@@ -9,30 +9,4 @@
 }
 
 pre { overflow: auto; min-height: 62px; max-height: 60vh; tab-size: 4; }
-.time pre { margin: 12px 0 6px; }
-
-/* A sheet that waits for its text. It is one line high, the least a text takes, so it only ever grows. */
-.caret { display: block; width: 8px; height: 16px; margin: 3px 0; border-radius: 2px; background: var(--edge); animation: wait 0.7s 0.15s ease-in-out infinite alternate both; }
-
-/* The text unrolls that sheet. Everything has its place from the first frame, and only what is seen of it grows.
-   The clip takes the shadow away, so the wrapper casts it meanwhile. */
-.unroll {
-    animation: cast 0.42s;
-
-    > pre { animation: unroll 0.42s cubic-bezier(0.3, 0.7, 0.2, 1); }
-}
-.follow { animation: follow 0.3s 0.16s var(--ease) both; }
-
-@keyframes wait {
-    from { opacity: 0; }
-}
-@keyframes unroll {
-    from { clip-path: inset(-1px -1px calc(100% - 63px) round 17px); }
-    to { clip-path: inset(-1px round 17px); }
-}
-@keyframes cast {
-    from, to { filter: drop-shadow(0 1px 1px var(--shade)) drop-shadow(0 4px 4px var(--shade)) drop-shadow(0 12px 12px var(--shade)); }
-}
-@keyframes follow {
-    from { opacity: 0; translate: 0 -12px; }
-}
+.time .unroll { margin: 12px 0 6px; }

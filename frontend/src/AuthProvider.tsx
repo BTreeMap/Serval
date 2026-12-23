@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { forgetAll } from "#kit/answers.ts";
 import { api, setAuthToken, setDataPlaneUrl } from "./api";
 import { AuthContext, type AuthState, type Session } from "./auth-context";
-import { forgetAll } from "./lib/recent";
 import { beginAuthorizationFlow, completeAuthorizationFlow, selectBearerToken } from "./oidc";
 
 const TOKEN_KEY = "serval.token";
 
 const EMPTY_SESSION: Session = Object.freeze({ me: null, mode: null, oauthConfig: null });
+
+// Token of last sign-in, on every request from start.
+setAuthToken(localStorage.getItem(TOKEN_KEY));
 
 /** Provides authentication state, keeping the bearer token across reloads.
  *
@@ -19,16 +22,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // Callers awaiting the probe their own `login` triggered.
     const waiters = useRef<(() => void)[]>([]);
-
-    // Restore the persisted bearer token before the first probe. Effects run in
-    // declaration order, so this lands before the probe effect below and the
-    // identity request carries the token.
-    useEffect(() => {
-        const stored = localStorage.getItem(TOKEN_KEY);
-        if (stored) {
-            setAuthToken(stored);
-        }
-    }, []);
 
     useEffect(() => {
         const controller = new AbortController();
