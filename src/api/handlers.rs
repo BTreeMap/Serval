@@ -171,6 +171,8 @@ pub struct VersionContent {
 #[derive(Debug, Serialize)]
 pub struct MeResponse {
     pub user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
     pub is_admin: bool,
 }
 
@@ -220,6 +222,7 @@ pub async fn auth_info(State(state): State<ControlState>) -> Json<AuthInfoRespon
 pub async fn me(caller: Caller) -> Json<MeResponse> {
     Json(MeResponse {
         user_id: caller.user_id,
+        email: caller.email,
         is_admin: caller.is_admin,
     })
 }
@@ -703,12 +706,14 @@ mod tests {
     fn authorize_allows_owner_and_admin() {
         let owner = Caller {
             user_id: "u1".to_owned(),
+            email: None,
             is_admin: false,
         };
         assert!(authorize_write(&owner, Some("u1")).is_ok());
 
         let admin = Caller {
             user_id: "root".to_owned(),
+            email: None,
             is_admin: true,
         };
         assert!(authorize_write(&admin, Some("someone-else")).is_ok());
@@ -718,6 +723,7 @@ mod tests {
     fn authorize_rejects_other_user() {
         let other = Caller {
             user_id: "u2".to_owned(),
+            email: None,
             is_admin: false,
         };
         assert!(matches!(

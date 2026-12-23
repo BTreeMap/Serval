@@ -107,6 +107,8 @@ With `AUTH_MODE=oauth`, the dashboard signs you in with your OpenID Connect prov
 
 With `AUTH_MODE=cloudflare`, put port 8080 behind a Cloudflare Access application. Cloudflare signs each visitor in and adds a signed header to every request, which Serval checks against your team's keys. There is no sign-in screen.
 
+In both of these modes, the dashboard shows the email address in your token. Serval identifies you by the token's subject alone and never stores the email.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `CLOUDFLARE_TEAM_DOMAIN` | required | `https://<team>.cloudflareaccess.com` |

@@ -66,7 +66,7 @@ Ranked; earlier wins on conflict.
 
 ## 4. Authority lives in types
 
-- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, upserts user, reads admin role from `users.is_admin`. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
+- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, upserts user, reads admin role from `users.is_admin`. Identity = `sub` alone. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
 - Route read or write needs owner or admin (`authorize_write`). List returns caller's own routes only.
 - Version preview and restore accept hash only when it is in that route's ledger. No path reads arbitrary blocks.
 - `RouteId`, `ContentHash`, `PageLimit` (1..=50) validate in `parse` at boundary. `from_signed` only for signer output.
