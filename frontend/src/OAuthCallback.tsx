@@ -18,7 +18,7 @@ export function OAuthCallback() {
     const refused = params.get("error")
         ? (params.get("error_description") ?? params.get("error"))
         : !code || !state
-          ? "The identity provider sent back an incomplete answer. Sign in again."
+          ? "The identity provider returned an incomplete response."
           : null;
 
     useEffect(() => {
@@ -26,7 +26,7 @@ export function OAuthCallback() {
         let left = false;
         completeOAuthLogin(code, state).then(
             () => left || navigate("/", { replace: true }),
-            (cause: unknown) => left || setFailed(cause instanceof Error ? cause.message : "The sign-in did not finish. Try again."),
+            (cause: unknown) => left || setFailed(cause instanceof Error ? cause.message : "Sign-in failed."),
         );
         return () => {
             left = true;

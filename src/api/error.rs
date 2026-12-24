@@ -11,13 +11,13 @@ pub enum ApiError {
     Unauthorized,
     #[error("Only an admin or the user who created this snippet can open or change it here.")]
     Forbidden,
-    #[error("Serval has no snippet with this link.")]
+    #[error("There is no snippet with this link.")]
     NotFound,
     #[error("{0}")]
     Conflict(String),
-    #[error("This is more than Serval takes at once: 16 MiB.")]
+    #[error("This request is too large. The limit is 16 MiB.")]
     TooLarge,
-    #[error("Serval could not finish this. Try again.")]
+    #[error("The request failed.")]
     Internal(#[from] anyhow::Error),
 }
 

@@ -19,7 +19,7 @@ export function SignIn() {
             await startOAuthLogin();
         } catch (cause) {
             setBusy(false);
-            setError(cause instanceof Error ? cause.message : "The sign-in did not start. Try again.");
+            setError(cause instanceof Error ? cause.message : "Sign-in failed.");
         }
     };
 
@@ -28,7 +28,7 @@ export function SignIn() {
             <Button kind="main" busy={busy} onClick={start}>
                 {mode === null ? "Try again" : "Sign in"}
             </Button>
-            {mode === null && <Note>Serval did not answer.</Note>}
+            {mode === null && <Note>Serval did not respond.</Note>}
             {error && <Note>{error}</Note>}
         </Gate>
     );

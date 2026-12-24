@@ -574,7 +574,7 @@ fn fits(text: &str, what: &str, most: usize) -> Result<(), ApiError> {
         return Ok(());
     }
     Err(ApiError::BadRequest(format!(
-        "The {what} is longer than {most} bytes. Shorten it."
+        "The {what} is too long. The limit is {most} bytes."
     )))
 }
 

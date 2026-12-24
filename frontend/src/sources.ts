@@ -1,7 +1,7 @@
 import { again, changed, extend, get, type Source } from "#kit/answers.ts";
 import { append, renew, type Pages } from "#kit/pages.ts";
 import { SIZE, tooLong } from "#kit/sizes.ts";
-import { api, type HistoryItem, type SnippetDetail, type SnippetSummary } from "./api";
+import { api, ApiError, type HistoryItem, type SnippetDetail, type SnippetSummary } from "./api";
 import { messageOf } from "./lib/errors";
 import { readFilters, writeFilters, type Filters } from "./lib/filters";
 
@@ -38,6 +38,8 @@ export const text = (id: string, hash: string): Source<string> => ({
     lasting: true,
 });
 
+export const MISSING = "This snippet does not exist";
+
 // One source, so page is laid out once.
 export interface OpenSnippet {
     readonly detail: SnippetDetail;
@@ -47,20 +49,27 @@ export interface OpenSnippet {
 
 const byNumber = (version: HistoryItem) => String(version.version_number);
 
-export const snippet = (id: string): Source<OpenSnippet> => ({
+// 400: nothing has such an ID.
+const isMissing = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 400);
+
+/** `null`: there is no such snippet. */
+export const snippet = (id: string): Source<OpenSnippet | null> => ({
     key: `snippet:${id}`,
     read: async (signal) => {
-        const detail = await api.getSnippet(id, {}, signal).catch(readable);
+        const detail = await api.getSnippet(id, {}, signal).catch((e: unknown) => (isMissing(e) ? null : readable(e)));
+        if (!detail) return null;
         const versions = { items: detail.history, next: detail.history_next_cursor };
         return { detail, versions, text: await get(text(id, detail.history[0].target_hash)) };
     },
-    join: (before, now) => ({ ...now, versions: renew(before.versions, now.versions, byNumber) }),
+    join: (before, now) => before && now && { ...now, versions: renew(before.versions, now.versions, byNumber) },
 });
+
+export const textOf = (id: string): Promise<string> => get(snippet(id)).then((open) => open?.text ?? Promise.reject(new Error(MISSING)));
 
 export async function moreVersions(id: string, next: string): Promise<void> {
     const { history, next_cursor } = await api.listSnippetHistory(id, { cursor: next }).catch(readable);
     const page = { items: history, next: next_cursor };
-    extend(snippet(id), (open) => ({ ...open, versions: append(open.versions, next, page, byNumber) }));
+    extend(snippet(id), (open) => open && { ...open, versions: append(open.versions, next, page, byNumber) });
 }
 
 export function sourcesOf({ pathname, search }: { pathname: string; search: string }): readonly Source<unknown>[] {

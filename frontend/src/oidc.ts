@@ -141,11 +141,11 @@ export async function completeAuthorizationFlow(params: {
     const expectedNonce = sessionStorage.getItem(OAUTH_NONCE_KEY);
 
     if (!expectedState || !codeVerifier) {
-        throw new Error("This sign-in could not be checked, because its OAuth state is missing. Sign in again.");
+        throw new Error("Sign-in failed: the OAuth state is missing.");
     }
 
     if (expectedState !== params.state) {
-        throw new Error("This sign-in could not be checked, because its OAuth state does not match. Sign in again.");
+        throw new Error("Sign-in failed: the OAuth state does not match.");
     }
 
     const discovery = await getDiscoveryDocument(params.config.issuer_url);
@@ -159,7 +159,7 @@ export async function completeAuthorizationFlow(params: {
 
     const actualNonce = extractNonce(tokenResponse.id_token);
     if (expectedNonce && actualNonce && expectedNonce !== actualNonce) {
-        throw new Error("This sign-in could not be checked, because its OAuth nonce does not match. Sign in again.");
+        throw new Error("Sign-in failed: the OAuth nonce does not match.");
     }
 
     sessionStorage.removeItem(OAUTH_STATE_KEY);

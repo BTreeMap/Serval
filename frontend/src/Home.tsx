@@ -2,14 +2,15 @@ import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ExternalLink, Link as LinkIcon, Pencil, Search } from "lucide-react";
 import { Empty } from "#kit/Animal.tsx";
-import { ahead, changed, get } from "#kit/answers.ts";
+import { ahead, changed } from "#kit/answers.ts";
 import { IconButton } from "#kit/Button.tsx";
 import { CopyButton, CopyIcon, CopyItem } from "#kit/Copy.tsx";
+import { InPlace } from "#kit/InPlace.tsx";
 import { Made } from "#kit/Made.tsx";
 import { Menu, MenuItem } from "#kit/Menu.tsx";
 import { More } from "#kit/More.tsx";
-import { Note } from "#kit/Note.tsx";
 import { SearchField } from "#kit/SearchField.tsx";
+import { Unread } from "#kit/Unread.tsx";
 import { Unroll } from "#kit/Unroll.tsx";
 import { readAhead, useAnswer, useKept } from "#kit/useAnswer.ts";
 import { Whose } from "#kit/Whose.tsx";
@@ -23,7 +24,7 @@ import { isFiltered, readFilters, writeFilters, type Filters } from "./lib/filte
 import { Page } from "./Page";
 import { OwnerItems, type SnippetState } from "./Snippet";
 import { SnippetTile } from "./SnippetTile";
-import { moreSnippets, snippet as source, snippets } from "./sources";
+import { moreSnippets, snippet as source, snippets, textOf } from "./sources";
 import { titleOf } from "./title";
 
 export function Home() {
@@ -59,7 +60,8 @@ function Snippets() {
     const filters = useMemo(() => readFilters(address), [address]);
     const filter = (next: Filters) => navigate(`/?${writeFilters(next)}`, { replace: true });
     // Rows stay while next answer is on its way: typing never blinks.
-    const [{ value: list, error }, isAsking] = useKept(useAnswer(snippets(filters)));
+    const [answer, isAsking] = useKept(useAnswer(snippets(filters)));
+    const { value: list, error } = answer;
     const [searching, setSearching] = useState(false);
 
     // Address holds search. Closing clears it.
@@ -72,7 +74,11 @@ function Snippets() {
     return (
         <section className="group">
             <div className="line">
-                <h2>Snippets</h2>
+                <h2>
+                    <InPlace error={list && error}>
+                        <span>Snippets</span>
+                    </InPlace>
+                </h2>
                 {me && <Whose me={me.user_id} everyone={me.is_admin && mode !== "none"} by={filters.by} onChange={(by) => filter({ ...filters, by })} />}
                 <span className="grow" />
                 <span className="ends">
@@ -80,8 +86,11 @@ function Snippets() {
                 </span>
             </div>
             {searchOpen && <SearchField q={filters.q} onSearch={(q) => filter({ ...filters, q })} onClose={toggleSearch} />}
-            {error && <Note>{error}</Note>}
-            {(list || !error) && (
+            {answer.tag === "failed" ? (
+                <Unread face={serval} busy={answer.busy}>
+                    {answer.error}
+                </Unread>
+            ) : (
                 <Unroll ready={list !== undefined}>
                     {list?.items.length === 0 && <Empty face={serval}>{isFiltered(filters) ? "Nothing found" : "No snippets yet"}</Empty>}
                     <ul className="list" aria-busy={isAsking}>
@@ -112,7 +121,7 @@ function Row({ snippet, list }: { snippet: SnippetSummary; list: string }) {
                 <CopyIcon text={url} label="Copy link" />
                 <Menu onOpen={() => ahead(source(id))}>
                     <OwnerItems snippet={snippet} />
-                    <CopyItem text={() => get(source(id)).then((open) => open.text)}>Copy text</CopyItem>
+                    <CopyItem text={() => textOf(id)}>Copy text</CopyItem>
                     <MenuItem icon={ExternalLink} href={url}>
                         Open
                     </MenuItem>
