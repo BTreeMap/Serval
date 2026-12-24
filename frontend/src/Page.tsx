@@ -9,16 +9,19 @@ import { shortId } from "#kit/words.ts";
 import { useAuth } from "./auth-context";
 import { sourcesOf } from "./sources";
 
-export function Page({ back, children }: { back?: string; children: ReactNode }) {
+const read = (to: string) => readAhead(() => sourcesOf(new URL(to, window.location.origin)));
+
+// `state`: router state for page that Back leads to.
+export function Page({ back, state, children }: { back?: string; state?: unknown; children: ReactNode }) {
     return (
         <div className="page">
             <header>
                 {back && (
-                    <Link {...readAhead(() => sourcesOf(back))} to={back} className="button icon back" title="Back" aria-label="Back">
+                    <Link {...read(back)} to={back} state={state} className="button icon back" title="Back" aria-label="Back">
                         <ChevronLeft size={24} aria-hidden />
                     </Link>
                 )}
-                <Link {...readAhead(() => sourcesOf("/"))} to="/" className="app">
+                <Link {...read("/")} to="/" className="app">
                     <img src="/favicon.svg" alt="" width={36} height={36} />
                     Serval
                 </Link>

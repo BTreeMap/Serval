@@ -1,7 +1,9 @@
 import { again, changed, extend, get, type Source } from "#kit/answers.ts";
 import { append, renew, type Pages } from "#kit/pages.ts";
+import { SIZE, tooLong } from "#kit/sizes.ts";
 import { api, type HistoryItem, type SnippetDetail, type SnippetSummary } from "./api";
 import { messageOf } from "./lib/errors";
+import { readFilters, writeFilters, type Filters } from "./lib/filters";
 
 const readable = (error: unknown): never => {
     throw new Error(messageOf(error));
@@ -9,20 +11,24 @@ const readable = (error: unknown): never => {
 
 const byId = (snippet: SnippetSummary) => snippet.id;
 
-const listPage = async (cursor?: string, signal?: AbortSignal): Promise<Pages<SnippetSummary>> => {
-    const { snippets, next_cursor } = await api.listSnippets({ cursor }, signal).catch(readable);
+const listPage = async ({ q, by }: Filters, cursor?: string, signal?: AbortSignal): Promise<Pages<SnippetSummary>> => {
+    const { snippets, next_cursor } = await api.listSnippets({ q, owner_id: by, cursor }, signal).catch(readable);
     return { items: snippets, next: next_cursor };
 };
 
-export const snippets: Source<Pages<SnippetSummary>> = {
-    key: "snippets",
-    read: (signal) => listPage(undefined, signal),
+export const snippets = (filters: Filters): Source<Pages<SnippetSummary>> => ({
+    key: `snippets:${writeFilters(filters)}`,
+    read: async (signal) => {
+        const problem = tooLong("The search", filters.q, SIZE.line);
+        if (problem) throw new Error(problem);
+        return listPage(filters, undefined, signal);
+    },
     join: (before, now) => renew(before, now, byId),
-};
+});
 
-export async function moreSnippets(next: string): Promise<void> {
-    const page = await listPage(next);
-    extend(snippets, (list) => append(list, next, page, byId));
+export async function moreSnippets(filters: Filters, next: string): Promise<void> {
+    const page = await listPage(filters, next);
+    extend(snippets(filters), (list) => append(list, next, page, byId));
 }
 
 // Hash names its text forever.
@@ -57,14 +63,14 @@ export async function moreVersions(id: string, next: string): Promise<void> {
     extend(snippet(id), (open) => ({ ...open, versions: append(open.versions, next, page, byNumber) }));
 }
 
-export function sourcesOf(path: string): readonly Source<unknown>[] {
-    const [, page, id] = path.split("/");
+export function sourcesOf({ pathname, search }: { pathname: string; search: string }): readonly Source<unknown>[] {
+    const [, page, id] = pathname.split("/");
     if (page === "s" && id) return [snippet(id)];
-    return page ? [] : [snippets];
+    return page ? [] : [snippets(readFilters(search))];
 }
 
-// List too: snippet moved to its top.
+// Lists too: snippet moved to their top.
 export async function reread(id: string): Promise<void> {
-    changed(snippets.key);
+    changed("snippets");
     await again(snippet(id)).catch(() => {});
 }

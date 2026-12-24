@@ -57,6 +57,11 @@ export interface PageParams {
     cursor?: string | null;
 }
 
+export interface ListParams extends PageParams {
+    q?: string;
+    owner_id?: string;
+}
+
 export interface SnippetSummary {
     id: string;
     content_type: string;
@@ -166,13 +171,12 @@ async function extractError(response: Response): Promise<string> {
     return `Serval answered with an error (HTTP ${response.status}). Try again.`;
 }
 
-function pageQuery(params: PageParams): string {
+function queryOf(params: ListParams): string {
     const search = new URLSearchParams();
-    if (params.limit !== undefined) {
-        search.set("limit", String(params.limit));
-    }
-    if (params.cursor) {
-        search.set("cursor", params.cursor);
+    for (const [name, value] of Object.entries(params)) {
+        if (value) {
+            search.set(name, String(value));
+        }
     }
     const query = search.toString();
     return query ? `?${query}` : "";
@@ -222,8 +226,8 @@ export const api = {
         return request<Me>("/api/me", { signal });
     },
 
-    listSnippets(params: PageParams = {}, signal?: AbortSignal): Promise<SnippetListResponse> {
-        return request<SnippetListResponse>(`/api/snippets${pageQuery(params)}`, { signal });
+    listSnippets(params: ListParams = {}, signal?: AbortSignal): Promise<SnippetListResponse> {
+        return request<SnippetListResponse>(`/api/snippets${queryOf(params)}`, { signal });
     },
 
     createSnippet(payload: CreateRequest): Promise<SnippetResponse> {
@@ -243,7 +247,7 @@ export const api = {
         signal?: AbortSignal,
     ): Promise<SnippetDetail> {
         return request<SnippetDetail>(
-            `/api/snippets/${encodeURIComponent(id)}${pageQuery(params)}`,
+            `/api/snippets/${encodeURIComponent(id)}${queryOf(params)}`,
             { signal },
         );
     },
@@ -254,7 +258,7 @@ export const api = {
         signal?: AbortSignal,
     ): Promise<HistoryPageResponse> {
         return request<HistoryPageResponse>(
-            `/api/snippets/${encodeURIComponent(id)}/history${pageQuery(params)}`,
+            `/api/snippets/${encodeURIComponent(id)}/history${queryOf(params)}`,
             { signal },
         );
     },

@@ -1,5 +1,7 @@
 import { Braces, CodeXml, FileText, Hash, Image, Palette, Rss, Settings2, SquareCode, Table2, Terminal, type LucideIcon } from "lucide-react";
 import { Tile } from "#kit/Tile.tsx";
+import type { SnippetResponse } from "./api";
+import { useStranger } from "./auth-context";
 import { kindOf, type Kind } from "./lib/kinds";
 
 const ICON: Record<Kind, LucideIcon> = {
@@ -17,6 +19,6 @@ const ICON: Record<Kind, LucideIcon> = {
 };
 
 // Icon = what it holds, tone = which one.
-export function SnippetTile({ snippet: s, large, by }: { snippet: { id: string; content_type: string; title?: string | null }; large?: boolean; by?: string }) {
-    return <Tile id={s.id} icon={ICON[kindOf(s.content_type, s.title)]} large={large} by={by} />;
+export function SnippetTile({ snippet: s, large }: { snippet: SnippetResponse; large?: boolean }) {
+    return <Tile id={s.id} icon={ICON[kindOf(s.content_type, s.title)]} large={large} by={useStranger(s)} />;
 }

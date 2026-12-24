@@ -138,11 +138,12 @@ Ranked; earlier wins on conflict.
 - Derive, never store what render can compute. `react-hooks` lint complaint = change state shape; no `eslint-disable`.
 - Every request goes through `api.ts`. No `fetch` elsewhere. Dashboard never calls Data Plane.
 - Delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
-- Cursor is black box: store, send back, never parse. After create, update or restore: `changed(snippets.key)`, first page is read again and `renew` keeps pages after it.
+- Cursor is black box: store, send back, never parse. After create, update or restore: `changed("snippets")`, first page of every list is read again and `renew` keeps pages after it.
 - `version_number` comes from server, never from array position.
 - Every read = `Source` in `frontend/src/sources.ts`, shown by `useAnswer`. No loading flag, no fetch in component. Rules for old and fresh answers and for parts of unknown height: kit README, "What takes time".
 - Snippet page: head at once from pressed row (router `state`), then details and text together (one source), text in `Unroll`. First page's sources (`sourcesOf`) are read before first render, beside sign-in check: new page = add it there.
-- New page starts at top (`App`). Back and Forward keep place: needs list on screen in same frame, so remembered list.
+- New page starts at top (`usePlace`), same page with other filters stays. Back and Forward keep place: needs list on screen in same frame, so remembered list.
+- Search and user live in address (`lib/filters.ts`), so Back, reload and bookmark keep them. Router state (`SnippetState`) takes that address to snippet page for its back arrow, and through edit. Admin starts with everyone's snippets and narrows by `Whose` (kit) beside heading, same as in Lynx.
 - Restore shows only where text differs from live one (`history[0]`), so row without it = what snippet serves now. No label for it: newest stands first.
 - Only `ApiError` message reaches user (`messageOf`).
 - Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note tone="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted.
