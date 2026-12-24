@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ApiError } from "./api-error.ts";
 import { messageOf } from "./errors.ts";
 
-const GENERIC = "Serval did not respond.";
+const GENERIC = "No response";
 
 test("passes through a message the Control Plane wrote for a human", () => {
     assert.equal(messageOf(new ApiError(404, "snippet not found")), "snippet not found");

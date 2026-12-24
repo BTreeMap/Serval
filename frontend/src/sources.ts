@@ -19,7 +19,7 @@ const listPage = async ({ q, by }: Filters, cursor?: string, signal?: AbortSigna
 export const snippets = (filters: Filters): Source<Pages<SnippetSummary>> => ({
     key: `snippets:${writeFilters(filters)}`,
     read: async (signal) => {
-        const problem = tooLong("The search", filters.q, SIZE.line);
+        const problem = tooLong(filters.q, SIZE.line);
         if (problem) throw new Error(problem);
         return listPage(filters, undefined, signal);
     },

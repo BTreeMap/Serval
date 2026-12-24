@@ -26,15 +26,16 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
         if (!draft.content) return text.current?.focus();
         const next = { ...draft, title: draft.title.trim(), description: draft.description.trim(), contentType: draft.contentType.trim() || PLAIN_TEXT };
         void run(async () => {
-            for (const [field, what, value, most] of [
-                ["title", "The title", next.title, SIZE.line],
-                ["description", "The description", next.description, SIZE.note],
-                ["type", "The content type", next.contentType, SIZE.line],
-                ["type", "The text", next.content, SIZE.text],
+            for (const [field, value, most] of [
+                ["title", next.title, SIZE.line],
+                ["description", next.description, SIZE.note],
+                ["type", next.contentType, SIZE.line],
             ] as const) {
-                const problem = tooLong(what, value, most);
+                const problem = tooLong(value, most);
                 if (problem) throw new Invalid(field, problem);
             }
+            const long = tooLong(next.content, SIZE.text);
+            if (long) throw new Error(`Text is ${long}`);
             await onSave(next);
         });
     };
