@@ -498,6 +498,25 @@ impl OAuthHarness {
         }
         req.send().await.expect("request").status()
     }
+
+    /// Titles, in order of list.
+    async fn titles_as(&self, sub: &str, query: &[(&str, &str)]) -> Vec<String> {
+        let resp = self
+            .client
+            .get(format!("{}/api/snippets", self.control_base))
+            .bearer_auth(self.token(sub))
+            .query(query)
+            .send()
+            .await
+            .expect("list request");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK, "{sub} {query:?}");
+        let page: Value = resp.json().await.expect("list json");
+        let snippets = page["snippets"].as_array().expect("snippets");
+        snippets
+            .iter()
+            .map(|s| s["title"].as_str().expect("title").to_owned())
+            .collect()
+    }
 }
 
 #[tokio::test]
@@ -770,6 +789,49 @@ async fn title_and_description_are_metadata_only() {
     );
 }
 
+/// Longest that page allows, in script that takes most bytes. Then one byte more than server allows.
+#[tokio::test]
+async fn whatever_the_page_allows_is_saved_whole() {
+    let h = Harness::start().await;
+    let longest = |units: usize| "\u{5b57}".repeat(units);
+    let body =
+        json!({ "content": longest(2 << 20), "title": longest(256), "description": longest(4096) });
+    let created = h.create(body.clone()).await;
+    let id = created["id"].as_str().expect("id");
+    let detail = h.detail(id).await;
+    assert!(detail["title"] == body["title"] && detail["description"] == body["description"]);
+    assert!(body["content"] == h.deliver(id).await.0);
+    // 2 MiB of these take 12 MiB as JSON
+    h.create(json!({ "content": "\u{1}".repeat(2 << 20) }))
+        .await;
+
+    for (field, most) in [
+        ("title", 1 << 10),
+        ("content_type", 1 << 10),
+        ("description", 16 << 10),
+        ("content", 8 << 20),
+    ] {
+        let mut body = json!({ "content": "x" });
+        body[field] = json!("a".repeat(most));
+        assert_eq!(
+            h.create_status(body.clone()).await,
+            reqwest::StatusCode::CREATED,
+            "{field}"
+        );
+        body[field] = json!("a".repeat(most + 1));
+        assert_eq!(
+            h.create_status(body).await,
+            reqwest::StatusCode::BAD_REQUEST,
+            "{field}"
+        );
+    }
+    let body = json!({ "content": "a".repeat(16 << 20) });
+    assert_eq!(
+        h.create_status(body).await,
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
 #[tokio::test]
 async fn etag_and_conditional_get() {
     let h = Harness::start().await;
@@ -920,20 +982,43 @@ async fn list_snippets_pages_without_overlap() {
     );
 }
 
+/// Time of newest version stands twice: in its row and in ledger.
+#[tokio::test]
+async fn a_new_version_moves_a_snippet_to_the_top() {
+    let h = Harness::start().await;
+    let mut ids = Vec::new();
+    for title in ["first", "second"] {
+        let created = h.create(json!({ "content": "one", "title": title })).await;
+        ids.push(created["id"].as_str().unwrap().to_owned());
+    }
+    let id = ids[0].as_str();
+    let top = async || {
+        let list = h.list(&[]).await["snippets"].clone();
+        for snippet in list.as_array().unwrap() {
+            let newest = &h.detail(snippet["id"].as_str().unwrap()).await["history"][0];
+            assert_eq!(snippet["updated_at"], newest["changed_at"]);
+        }
+        list[0]["id"].as_str().unwrap().to_owned()
+    };
+
+    assert_eq!(top().await, ids[1]);
+    h.update_title(id, "renamed").await;
+    assert_eq!(top().await, ids[1], "a title is no version");
+    h.update(id, "two").await;
+    assert_eq!(top().await, ids[0]);
+
+    h.update(&ids[1], "two").await;
+    let one = h.detail(id).await["history"][1]["target_hash"].clone();
+    h.restore(id, one.as_str().unwrap()).await;
+    assert_eq!(top().await, ids[0]);
+}
+
 #[tokio::test]
 async fn list_snippets_rejects_invalid_limit_and_cursor() {
     let h = Harness::start().await;
 
-    assert_eq!(
-        h.list_status(&[("limit", "0")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit=0 must be rejected"
-    );
-    assert_eq!(
-        h.list_status(&[("limit", "51")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit over the cap must be rejected"
-    );
+    let asked = h.list(&[("limit", "1000")]).await;
+    assert_eq!(asked["limit"], json!(50), "a larger limit is lowered");
     assert_eq!(
         h.list_status(&[("limit", "not-a-number")]).await,
         reqwest::StatusCode::BAD_REQUEST,
@@ -1037,16 +1122,8 @@ async fn history_page_rejects_invalid_limit_and_cursor() {
     // Else list has no next page, so no cursor.
     h.create(json!({ "content": "other snippet" })).await;
 
-    assert_eq!(
-        h.history_status(&id, &[("limit", "0")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit=0 must be rejected"
-    );
-    assert_eq!(
-        h.history_status(&id, &[("limit", "51")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit over the cap must be rejected"
-    );
+    let asked = h.history_page(&id, &[("limit", "1000")]).await;
+    assert_eq!(asked["limit"], json!(50));
     assert_eq!(
         h.history_status(&id, &[("cursor", "garbage")]).await,
         reqwest::StatusCode::BAD_REQUEST,
@@ -1125,6 +1202,60 @@ async fn ownership_forbids_cross_user_access() {
 }
 
 #[tokio::test]
+async fn admins_list_and_search_everyone_and_others_themselves() {
+    let h = OAuthHarness::start().await;
+    h.repo.promote("root").await.unwrap();
+    let mut ids = Vec::new();
+    for (sub, title) in [
+        ("ann", "Router ÉTÉ"),
+        ("joe", "router 100%"),
+        ("ann", "50 routers"),
+        ("root", "a_b\\c"),
+    ] {
+        let body = json!({ "content": "text", "title": title });
+        ids.push(h.create_as(sub, body).await["id"].clone());
+    }
+    let joes = ids[1].as_str().unwrap();
+
+    type Query<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Query<'_>, &[&str]); 14] = [
+        (
+            "root",
+            &[],
+            &["a_b\\c", "50 routers", "router 100%", "Router ÉTÉ"],
+        ),
+        ("ann", &[], &["50 routers", "Router ÉTÉ"]),
+        ("eve", &[], &[]),
+        (
+            "root",
+            &[("q", " ROUTER ")],
+            &["50 routers", "router 100%", "Router ÉTÉ"],
+        ),
+        ("ann", &[("q", "router")], &["50 routers", "Router ÉTÉ"]),
+        ("ann", &[("q", "été")], &["Router ÉTÉ"]),
+        // Wildcards of `LIKE` are plain text.
+        ("root", &[("q", "0%")], &["router 100%"]),
+        ("root", &[("q", "a_b\\")], &["a_b\\c"]),
+        ("root", &[("q", &joes[8..40])], &["router 100%"]),
+        ("ann", &[("q", &joes[8..40])], &[]),
+        ("root", &[("owner_id", "joe")], &["router 100%"]),
+        ("root", &[("owner_id", "ann"), ("q", "50")], &["50 routers"]),
+        ("ann", &[("owner_id", "ann"), ("q", "50")], &["50 routers"]),
+        // Someone else's, asked for by name: narrows own ones to none.
+        ("ann", &[("owner_id", "joe")], &[]),
+    ];
+    for (sub, query, expected) in cases {
+        assert_eq!(h.titles_as(sub, query).await, expected, "{sub} {query:?}");
+    }
+
+    for (q, status) in [("a".repeat(1024), 200), ("a".repeat(1025), 400)] {
+        let path = format!("/api/snippets?q={q}");
+        let found = h.status_as(Some("ann"), reqwest::Method::GET, &path, None);
+        assert_eq!(found.await, status);
+    }
+}
+
+#[tokio::test]
 async fn admin_role_grants_cross_user_access() {
     let h = OAuthHarness::start().await;
 
@@ -1145,7 +1276,7 @@ async fn admin_role_grants_cross_user_access() {
         "bob must be forbidden before promotion"
     );
 
-    h.repo.set_admin("bob", true).await.expect("grant admin");
+    h.repo.promote("bob").await.expect("grant admin");
 
     assert_eq!(
         h.status_as(
@@ -1168,6 +1299,20 @@ async fn admin_role_grants_cross_user_access() {
         .await,
         reqwest::StatusCode::OK,
         "an admin must be able to write another user's snippet"
+    );
+
+    assert_eq!(h.repo.admins().await.unwrap(), ["bob"]);
+    h.repo.demote("bob").await.expect("revoke admin");
+    assert_eq!(
+        h.status_as(
+            Some("bob"),
+            reqwest::Method::GET,
+            &format!("/api/snippets/{id}"),
+            None
+        )
+        .await,
+        reqwest::StatusCode::FORBIDDEN,
+        "bob must be forbidden again, with the token he has"
     );
 }
 
@@ -1440,8 +1585,8 @@ async fn an_edit_is_saved_whole_or_not_at_all() {
     let before = h.detail(&id).await;
 
     for bad in [
-        json!({ "content": "v1", "title": "a".repeat(256) }),
-        json!({ "content": "v1", "description": "a".repeat(4097) }),
+        json!({ "content": "v1", "title": "a".repeat(1025) }),
+        json!({ "content": "v1", "description": "a".repeat(16385) }),
         json!({ "content": "v1", "content_type": "bad\nvalue" }),
     ] {
         let path = format!("/api/snippets/{id}");
@@ -1476,25 +1621,6 @@ async fn create_and_update_reject_invalid_metadata() {
         reqwest::StatusCode::BAD_REQUEST,
         "a content_type with illegal header bytes must be rejected at create"
     );
-    assert_eq!(
-        h.create_status(json!({ "content": "x", "content_type": "a".repeat(256) }))
-            .await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "an overlong content_type must be rejected at create"
-    );
-    assert_eq!(
-        h.create_status(json!({ "content": "x", "title": "a".repeat(256) }))
-            .await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "an overlong title must be rejected at create"
-    );
-    assert_eq!(
-        h.create_status(json!({ "content": "x", "description": "a".repeat(4097) }))
-            .await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "an overlong description must be rejected at create"
-    );
-
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     assert_eq!(
@@ -1832,6 +1958,9 @@ async fn email_is_shown_and_never_stored() {
     assert_eq!(get(named.clone()).await, expected);
     let unnamed = json!({ "user_id": "user-ann", "is_admin": false });
     assert_eq!(get(h.token("user-ann")).await, unnamed);
+    h.repo.promote("user-ann").await.unwrap();
+    let admin = json!({ "user_id": "user-ann", "is_admin": true });
+    assert_eq!(get(h.token("user-ann")).await, admin);
 
     let created = h
         .client
@@ -1843,7 +1972,7 @@ async fn email_is_shown_and_never_stored() {
         .expect("create");
     assert!(created.status().is_success());
 
-    for table in ["users", "routes", "content_blocks", "pointer_history"] {
+    for table in ["routes", "content_blocks", "pointer_history"] {
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT t::text FROM {table} t"
         )))

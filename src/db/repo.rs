@@ -1,10 +1,10 @@
 //! Change to several tables = one statement or one transaction. Blocks are written once, ledger only grows.
 
-use sqlx::PgPool;
+use sqlx::{PgPool, QueryBuilder};
 
 use super::models::{
     CacheMode, ContentHash, DeliveryRecord, HistoryEntry, RouteAnnotations, RouteDetailPage,
-    RouteId, RouteMeta, RouteSummary, User,
+    RouteId, RouteMeta, RouteSummary,
 };
 
 pub struct CreateRoute<'a> {
@@ -25,11 +25,23 @@ pub struct RouteMetadataPatch<'a> {
     pub description: Option<Option<&'a str>>,
 }
 
+/// `None` narrows nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RouteFilter<'a> {
+    /// Who asks. `None`: admin.
+    pub visible_to: Option<&'a str>,
+    pub owner: Option<&'a str>,
+    /// In title without case, in id with it.
+    pub text: Option<&'a str>,
+    /// Last row caller has.
+    pub after: Option<(chrono::DateTime<chrono::Utc>, &'a str)>,
+}
+
 /// Binds as `$2` to `$7`. Flag beside each value tells "clear" from "leave".
 macro_rules! set_metadata {
     () => {
-        "content_type = CASE WHEN $2 THEN $3::varchar ELSE content_type END,
-         title = CASE WHEN $4 THEN $5::varchar ELSE title END,
+        "content_type = CASE WHEN $2 THEN $3::text ELSE content_type END,
+         title = CASE WHEN $4 THEN $5::text ELSE title END,
          description = CASE WHEN $6 THEN $7::text ELSE description END"
     };
 }
@@ -108,10 +120,10 @@ impl Repository {
         const CONTENT: &str = concat!(
             "WITH block AS (
                 INSERT INTO content_blocks (hash_id, content)
-                SELECT $8::varchar, $9::text FROM routes WHERE id = $1
+                SELECT $8::text, $9::text FROM routes WHERE id = $1
                 ON CONFLICT DO NOTHING
             ), edited AS (
-                UPDATE routes SET target_hash = $8, ",
+                UPDATE routes SET target_hash = $8, updated_at = now(), ",
             set_metadata!(),
             " WHERE id = $1 RETURNING id, content_type, title, description
             ), version AS (
@@ -157,7 +169,7 @@ impl Repository {
                 JOIN content_blocks c ON c.hash_id = r.target_hash
                 WHERE r.id = $1
             UNION ALL
-                SELECT c.content, NULL::varchar, c.hash_id, FALSE AS via_route
+                SELECT c.content, NULL::text, c.hash_id, FALSE AS via_route
                 FROM content_blocks c
                 WHERE c.hash_id = $1
             ",
@@ -193,85 +205,33 @@ impl Repository {
         Ok(count)
     }
 
-    pub async fn upsert_user(&self, id: &str) -> Result<User, sqlx::Error> {
-        let row = sqlx::query_as::<
-            _,
-            (
-                String,
-                bool,
-                chrono::DateTime<chrono::Utc>,
-                chrono::DateTime<chrono::Utc>,
-            ),
-        >(
-            r"
-            INSERT INTO users (id) VALUES ($1)
-            ON CONFLICT (id) DO UPDATE SET last_seen_at = NOW()
-            RETURNING id, is_admin, created_at, last_seen_at
-            ",
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await?;
-
-        Ok(User {
-            id: row.0,
-            is_admin: row.1,
-            created_at: row.2,
-            last_seen_at: row.3,
-        })
-    }
-
     pub async fn is_admin(&self, id: &str) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query_as::<_, (bool,)>("SELECT is_admin FROM users WHERE id = $1")
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM admins WHERE id = $1)")
             .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.is_some_and(|(is_admin,)| is_admin))
+            .fetch_one(&self.pool)
+            .await
     }
 
-    pub async fn set_admin(&self, id: &str, is_admin: bool) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r"
-            INSERT INTO users (id, is_admin) VALUES ($1, $2)
-            ON CONFLICT (id) DO UPDATE SET is_admin = EXCLUDED.is_admin
-            ",
-        )
-        .bind(id)
-        .bind(is_admin)
-        .execute(&self.pool)
-        .await?;
+    pub async fn promote(&self, id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO admins VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
-    pub async fn list_admins(&self) -> Result<Vec<User>, sqlx::Error> {
-        let rows = sqlx::query_as::<
-            _,
-            (
-                String,
-                bool,
-                chrono::DateTime<chrono::Utc>,
-                chrono::DateTime<chrono::Utc>,
-            ),
-        >(
-            r"
-            SELECT id, TRUE AS is_admin, created_at, last_seen_at
-            FROM users
-            WHERE is_admin = TRUE
-            ORDER BY last_seen_at DESC
-            ",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+    pub async fn demote(&self, id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM admins WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 
-        Ok(rows
-            .into_iter()
-            .map(|(id, is_admin, created_at, last_seen_at)| User {
-                id,
-                is_admin,
-                created_at,
-                last_seen_at,
-            })
-            .collect())
+    pub async fn admins(&self) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT id FROM admins ORDER BY id")
+            .fetch_all(&self.pool)
+            .await
     }
 
     pub async fn fetch_route_meta(&self, id: &RouteId) -> Result<Option<RouteMeta>, sqlx::Error> {
@@ -399,11 +359,10 @@ impl Repository {
         }))
     }
 
-    /// `after`: last row caller has. `fetch_limit`: page plus one, which says whether more follows.
-    pub async fn list_routes_for_owner_page(
+    /// Newest first. `fetch_limit`: page plus one, which says whether more follows.
+    pub async fn list_routes(
         &self,
-        owner_id: &str,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        filter: &RouteFilter<'_>,
         fetch_limit: i64,
     ) -> Result<Vec<RouteSummary>, sqlx::Error> {
         type Row = (
@@ -415,63 +374,35 @@ impl Repository {
             chrono::DateTime<chrono::Utc>,
         );
 
-        let rows = if let Some((after_updated_at, after_id)) = after {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT r.id,
-                       r.content_type,
-                       r.title,
-                       r.description,
-                       r.owner_id,
-                       latest.changed_at AS updated_at
-                FROM routes r
-                JOIN LATERAL (
-                    SELECT h.changed_at
-                    FROM pointer_history h
-                    WHERE h.route_id = r.id
-                    ORDER BY h.changed_at DESC, h.id DESC
-                    LIMIT 1
-                ) latest ON TRUE
-                WHERE r.owner_id = $1
-                  AND (latest.changed_at, r.id) < ($2, $3)
-                ORDER BY latest.changed_at DESC, r.id DESC
-                LIMIT $4
-                ",
-            )
-            .bind(owner_id)
-            .bind(after_updated_at)
-            .bind(after_id)
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT r.id,
-                       r.content_type,
-                       r.title,
-                       r.description,
-                       r.owner_id,
-                       latest.changed_at AS updated_at
-                FROM routes r
-                JOIN LATERAL (
-                    SELECT h.changed_at
-                    FROM pointer_history h
-                    WHERE h.route_id = r.id
-                    ORDER BY h.changed_at DESC, h.id DESC
-                    LIMIT 1
-                ) latest ON TRUE
-                WHERE r.owner_id = $1
-                ORDER BY latest.changed_at DESC, r.id DESC
-                LIMIT $2
-                ",
-            )
-            .bind(owner_id)
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        };
+        let mut query = QueryBuilder::new(
+            "SELECT id, content_type, title, description, owner_id, updated_at
+             FROM routes WHERE TRUE",
+        );
+        for owner in [filter.visible_to, filter.owner].into_iter().flatten() {
+            query.push(" AND owner_id = ").push_bind(owner);
+        }
+        if let Some(text) = filter.text {
+            let pattern = format!("%{}%", escape_like(text));
+            query
+                .push(" AND (title ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" OR id LIKE ")
+                .push_bind(pattern)
+                .push(")");
+        }
+        if let Some((updated_at, id)) = filter.after {
+            query
+                .push(" AND (updated_at, id) < (")
+                .push_bind(updated_at)
+                .push(", ")
+                .push_bind(id)
+                .push(")");
+        }
+        query
+            .push(" ORDER BY updated_at DESC, id DESC LIMIT ")
+            .push_bind(fetch_limit);
 
+        let rows: Vec<Row> = query.build_query_as().fetch_all(&self.pool).await?;
         Ok(rows
             .into_iter()
             .map(
@@ -489,7 +420,7 @@ impl Repository {
             .collect())
     }
 
-    /// As [`Self::list_routes_for_owner_page`].
+    /// Newest first. `after`, `fetch_limit`: as [`Self::list_routes`].
     pub async fn list_history_page(
         &self,
         id: &RouteId,
@@ -577,7 +508,7 @@ impl Repository {
             r"
             WITH updated_route AS (
                 UPDATE routes
-                SET target_hash = $2
+                SET target_hash = $2, updated_at = now()
                 WHERE id = $1
                   AND EXISTS (
                       SELECT 1
@@ -601,4 +532,10 @@ impl Repository {
 
         Ok(history_id.is_some())
     }
+}
+
+fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }

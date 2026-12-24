@@ -166,15 +166,6 @@ pub struct RouteSummary {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Many providers cannot say who is admin, so table does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct User {
-    pub id: String,
-    pub is_admin: bool,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub last_seen_at: chrono::DateTime<chrono::Utc>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

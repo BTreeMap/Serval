@@ -33,7 +33,7 @@ packages:
 - Write `{{name}}` where a value belongs, and let every request bring its own.
 - Go back to any earlier version. Serval keeps them all.
 - Link to one exact version when a client must always get the same bytes.
-- Sign in with your own OpenID Connect provider or with Cloudflare Access.
+- Sign in with your own OpenID Connect provider or with Cloudflare Access. People see their own snippets, and admins see all of them.
 - Use the [JSON API](docs/api.md) for everything the dashboard does.
 - Run one 5 MB image and PostgreSQL. A fresh server uses about 15 MB of memory and answers from there.
 
@@ -77,7 +77,7 @@ The [operations guide](docs/operations.md) covers OpenID Connect, admins, caches
 - Whoever has a snippet's URL can read it. Port 3000 has no sign-in, so share a URL as you would share the text.
 - Nothing can be deleted. Snippets and their versions stay in the database, and their URLs keep working.
 - Values from the query string go into the text as they are. Serval does not escape them.
-- A snippet is UTF-8 text of up to 2 MB.
+- A snippet is UTF-8 text of up to 2 million characters.
 - Run one Serval per database. A second one would not notice an edit made through the first.
 
 ## Backups and upgrades

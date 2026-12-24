@@ -8,7 +8,7 @@ import { App } from "./App.tsx";
 import { sourcesOf } from "./sources.ts";
 
 // Together with sign-in check, not after it.
-ahead(...sourcesOf(window.location.pathname));
+ahead(...sourcesOf(window.location));
 
 createRoot(document.getElementById("root")!).render(
     <StrictMode>

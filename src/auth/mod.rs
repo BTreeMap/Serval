@@ -1,4 +1,4 @@
-//! Says who caller is. Who is admin comes from `users` table, never from token.
+//! Says who caller is. Who is admin comes from table `admins`, never from token.
 
 mod jwt;
 

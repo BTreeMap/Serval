@@ -34,6 +34,7 @@ Ranked; earlier wins on conflict.
 - Schema change additive. New `NOT NULL` column needs default or backfill. Never drop or rename populated column or table without copy that keeps data.
 - `content_blocks` write-once: `INSERT ... ON CONFLICT DO NOTHING`. Never `UPDATE`, never `DELETE`.
 - `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. Each content `PATCH` and each restore appends one row, also when content is identical to current. Metadata change (`content_type`, `title`, `description`) appends no row.
+- `routes.updated_at` = `changed_at` of newest ledger row. Statement that appends row sets it. Lists sort by it: page of owner or of everyone = one index scan. Search has no index on purpose: index would slow every create, scan of titles is cheap. Never search text: 20,000 snippets of 10 KB took over 1 s.
 - `PATCH` checks every field first, then saves all in one statement (`Repository::update_route`): refused edit saves nothing.
 - Nothing deletes routes, blocks or history rows.
 - Every snippet = editable row in `routes`. No immutable snippet kind. Content id addresses one version; it is not a row in `routes`.
@@ -45,6 +46,7 @@ Ranked; earlier wins on conflict.
 - Placeholder grammar `{{[a-zA-Z0-9_]+}}` is contract with stored templates. Key absent from query stays literal. Repeated query key: last value wins.
 - ETag key (`"serval delivery etag v1"`) and cursor key (`"serval pagination cursor mac v1"`) protect transient values; changing them breaks no stored data.
 - Input: take all that standard allows, and some drift: longer, padded, other case. Refuse only what no honest client sends, such as NUL, which PostgreSQL text cannot hold: 4xx, never 500, and honest requests pay nothing for check. Output: exactly as standard says.
+- Length = one `len()` when value is saved, in server only. Bytes: name 256, line 1,024, note 16 KiB, link 64 KiB, text 8 MiB. Page allows a quarter in UTF-16 units (`kit/sizes.ts`) and says when text is longer, never `maxLength`: it cuts pasted text unseen. Columns = `text`, no length. What software makes (id, key, token) = its own format, no size here. Whole request = twice largest honest one, at least.
 
 ## 2. Data Plane serves only verified ids, never stale content
 
@@ -73,10 +75,10 @@ Ranked; earlier wins on conflict.
 
 ## 4. Authority lives in types
 
-- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, upserts user, reads admin role from `users.is_admin`. Identity = `sub` alone. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
-- Route read or write needs owner or admin (`authorize_write`). List returns caller's own routes only.
+- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, asks no database. Identity = `sub` alone. Users are not stored; table `admins` names admins, only CLI writes it. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
+- Route read or write needs owner or admin (`authorize`): owner first, so `admins` is read only for someone else's snippet and `/api/me`. List, search: `RouteFilter::visible_to` says what caller may see (`None`: admin), `owner_id` and `q` only narrow it. Same rule in Lynx.
 - Version preview and restore accept hash only when it is in that route's ledger. No path reads arbitrary blocks.
-- `RouteId`, `ContentHash`, `PageLimit` (1..=50) validate in `parse` at boundary. `from_signed` only for signer output.
+- `RouteId`, `ContentHash` validate in `parse` at boundary; `PageLimit::of` brings any limit into 1..=50. `from_signed` only for signer output.
 - Malformed id: Control Plane `400`, Data Plane `404`.
 - Cursor = `base64url(json ‖ 16-byte MAC)`, tagged by kind (`snippets_v1`, `history_v1`). Position, not capability: query still runs under caller's ownership check. Keyset only, never `OFFSET`. History cursor carries `snapshot_total` and `loaded_count` so `version_number` stays stable while ledger grows.
 - `Repository` holds no key: caller computes ids with `IdSigner`.
@@ -136,11 +138,12 @@ Ranked; earlier wins on conflict.
 - Derive, never store what render can compute. `react-hooks` lint complaint = change state shape; no `eslint-disable`.
 - Every request goes through `api.ts`. No `fetch` elsewhere. Dashboard never calls Data Plane.
 - Delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
-- Cursor is black box: store, send back, never parse. After create, update or restore: `changed(snippets.key)`, first page is read again and `renew` keeps pages after it.
+- Cursor is black box: store, send back, never parse. After create, update or restore: `changed("snippets")`, first page of every list is read again and `renew` keeps pages after it.
 - `version_number` comes from server, never from array position.
 - Every read = `Source` in `frontend/src/sources.ts`, shown by `useAnswer`. No loading flag, no fetch in component. Rules for old and fresh answers and for parts of unknown height: kit README, "What takes time".
 - Snippet page: head at once from pressed row (router `state`), then details and text together (one source), text in `Unroll`. First page's sources (`sourcesOf`) are read before first render, beside sign-in check: new page = add it there.
-- New page starts at top (`App`). Back and Forward keep place: needs list on screen in same frame, so remembered list.
+- New page starts at top (`usePlace`), same page with other filters stays. Back and Forward keep place: needs list on screen in same frame, so remembered list.
+- Search and user live in address (`lib/filters.ts`), so Back, reload and bookmark keep them. Router state (`SnippetState`) takes that address to snippet page for its back arrow, and through edit. Admin starts with everyone's snippets and narrows by `Whose` (kit) beside heading, same as in Lynx.
 - Restore shows only where text differs from live one (`history[0]`), so row without it = what snippet serves now. No label for it: newest stands first.
 - Only `ApiError` message reaches user (`messageOf`).
 - Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note tone="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted.

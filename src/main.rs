@@ -218,25 +218,25 @@ fn log_startup_config(config: &Config) {
 async fn run_admin(repo: &Repository, action: AdminAction) -> Result<()> {
     match action {
         AdminAction::Promote { user_id } => {
-            repo.set_admin(&user_id, true)
+            repo.promote(&user_id)
                 .await
                 .context("failed to grant admin role")?;
             println!("Granted admin role to {user_id}.");
         }
         AdminAction::Demote { user_id } => {
-            repo.set_admin(&user_id, false)
+            repo.demote(&user_id)
                 .await
                 .context("failed to revoke admin role")?;
             println!("Revoked admin role from {user_id}.");
         }
         AdminAction::List => {
-            let admins = repo.list_admins().await.context("failed to list admins")?;
+            let admins = repo.admins().await.context("failed to list admins")?;
             if admins.is_empty() {
                 println!("No users currently hold the admin role.");
             } else {
                 println!("Admins ({}):", admins.len());
                 for admin in admins {
-                    println!("  {}", admin.id);
+                    println!("  {admin}");
                 }
             }
         }

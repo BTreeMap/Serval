@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useEffectEvent, useLayoutEffect, useRef } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import { AuthProvider } from "./AuthProvider";
 import { useAuth } from "./auth-context";
@@ -7,14 +7,21 @@ import { OAuthCallback } from "./OAuthCallback";
 import { SignIn } from "./SignIn";
 import { Snippet } from "./Snippet";
 
-export function App() {
-    // New page starts at top. Browser keeps place for Back and Forward.
-    const { key } = useLocation();
-    const returning = useNavigationType() === "POP";
-    useLayoutEffect(() => {
-        if (!returning) window.scrollTo(0, 0);
-    }, [key, returning]);
+// New page starts at top. Same page with other filters keeps place, and browser does for Back and Forward.
+function usePlace() {
+    const { key, pathname } = useLocation();
+    const how = useNavigationType();
+    const shown = useRef(pathname);
+    const arrive = useEffectEvent(() => {
+        const stays = how === "POP" || (how === "REPLACE" && pathname === shown.current);
+        shown.current = pathname;
+        if (!stays) window.scrollTo(0, 0);
+    });
+    useLayoutEffect(() => arrive(), [key]);
+}
 
+export function App() {
+    usePlace();
     return (
         <AuthProvider>
             <Routes>

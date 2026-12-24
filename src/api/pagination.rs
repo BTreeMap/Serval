@@ -14,14 +14,10 @@ pub const MAX_PAGE_LIMIT: u32 = 50;
 pub struct PageLimit(u32);
 
 impl PageLimit {
-    pub fn parse(raw: Option<u32>) -> Result<Self, ApiError> {
-        let limit = raw.unwrap_or(MAX_PAGE_LIMIT);
-        if limit == 0 || limit > MAX_PAGE_LIMIT {
-            return Err(ApiError::BadRequest(format!(
-                "limit must be between 1 and {MAX_PAGE_LIMIT}, got {limit}"
-            )));
-        }
-        Ok(Self(limit))
+    /// Answer says which limit it took.
+    #[must_use]
+    pub fn of(asked: Option<u32>) -> Self {
+        Self(asked.unwrap_or(MAX_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT))
     }
 
     #[must_use]
@@ -181,29 +177,19 @@ mod tests {
 
     #[test]
     fn page_limit_defaults_to_max() {
-        let limit = PageLimit::parse(None).expect("default limit");
-        assert_eq!(limit.get(), MAX_PAGE_LIMIT as usize);
+        assert_eq!(PageLimit::of(None).as_u32(), MAX_PAGE_LIMIT);
     }
 
     #[test]
-    fn page_limit_accepts_in_range_value() {
-        let limit = PageLimit::parse(Some(10)).expect("valid limit");
-        assert_eq!(limit.get(), 10);
-    }
-
-    #[test]
-    fn page_limit_rejects_zero() {
-        assert!(PageLimit::parse(Some(0)).is_err());
-    }
-
-    #[test]
-    fn page_limit_rejects_over_cap() {
-        assert!(PageLimit::parse(Some(MAX_PAGE_LIMIT + 1)).is_err());
+    fn page_limit_is_brought_into_range() {
+        for (asked, given) in [(0, 1), (10, 10), (MAX_PAGE_LIMIT + 1, MAX_PAGE_LIMIT)] {
+            assert_eq!(PageLimit::of(Some(asked)).as_u32(), given);
+        }
     }
 
     #[test]
     fn take_page_reports_has_more_from_extra_row() {
-        let limit = PageLimit::parse(Some(2)).expect("valid limit");
+        let limit = PageLimit::of(Some(2));
         let (page, has_more) = take_page(vec![1, 2, 3], limit);
         assert_eq!(page, vec![1, 2]);
         assert!(has_more);
@@ -211,7 +197,7 @@ mod tests {
 
     #[test]
     fn take_page_reports_no_more_when_exact() {
-        let limit = PageLimit::parse(Some(3)).expect("valid limit");
+        let limit = PageLimit::of(Some(3));
         let (page, has_more) = take_page(vec![1, 2, 3], limit);
         assert_eq!(page, vec![1, 2, 3]);
         assert!(!has_more);

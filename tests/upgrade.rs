@@ -1,7 +1,7 @@
 //! `upgrade/0.0.3.sql` = dump of database of oldest release that can be upgraded.
 #![cfg(feature = "integration")]
 
-use serval::db::{self, Repository, models::RouteId};
+use serval::db::{self, Repository, RouteFilter, models::RouteId};
 use sqlx::PgPool;
 use testcontainers::ImageExt;
 use testcontainers::runners::AsyncRunner;
@@ -57,6 +57,10 @@ async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets() {
         .execute(&older)
         .await
         .unwrap();
+    sqlx::raw_sql("INSERT INTO users VALUES ('ann', true)")
+        .execute(&older)
+        .await
+        .unwrap();
 
     let older = db::connect(&format!("{server}/postgres"), 2).await.unwrap();
     let new = db::connect(&format!("{server}/new"), 2).await.unwrap();
@@ -69,6 +73,13 @@ async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets() {
     assert_eq!(repository.history_count(&id).await.unwrap(), 2);
     let snippet = repository.fetch_route_meta(&id).await.unwrap().unwrap();
     assert_eq!(snippet.annotations.title.as_deref(), Some("Greeting"));
+
+    let listed = repository.list_routes(&RouteFilter::default(), 9).await;
+    let times: Vec<_> = listed.unwrap().iter().map(|r| r.updated_at).collect();
+    let newest = &repository.list_history_page(&id, None, 1).await.unwrap()[0];
+    assert_eq!(times, [newest.changed_at]);
+
+    assert_eq!(repository.admins().await.unwrap(), ["ann"]);
 
     // Second start finds nothing to do.
     db::connect(&format!("{server}/postgres"), 2).await.unwrap();

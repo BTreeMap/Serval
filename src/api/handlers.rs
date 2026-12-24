@@ -7,15 +7,17 @@ use super::error::ApiError;
 use super::extract::Caller;
 use super::finish::finish;
 use super::pagination::{HistoryCursor, PageLimit, SnippetsCursor, take_page};
+use super::sent::Sent;
 use crate::crypto::IdSigner;
 use crate::db::models::{ContentHash, HistoryEntry, RouteAnnotations, RouteId};
-use crate::db::{CreateRoute, RouteMetadataPatch};
+use crate::db::{CreateRoute, RouteFilter, RouteMetadataPatch};
 use crate::state::ControlState;
 
 const DEFAULT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
-const MAX_CONTENT_TYPE_LEN: usize = 255;
-const MAX_TITLE_LEN: usize = 255;
-const MAX_DESCRIPTION_LEN: usize = 4096;
+/// Bytes. Page allows a quarter, in UTF-16 units of 3 bytes at most.
+const MAX_LINE: usize = 1 << 10;
+const MAX_NOTE: usize = 16 << 10;
+const MAX_TEXT: usize = 8 << 20;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRequest {
@@ -66,6 +68,15 @@ impl PageQuery {
             })
             .transpose()
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery {
+    #[serde(flatten)]
+    pub page: PageQuery,
+    #[serde(default)]
+    pub q: String,
+    pub owner_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -169,33 +180,36 @@ pub async fn auth_info(State(state): State<ControlState>) -> Json<AuthInfoRespon
     })
 }
 
-pub async fn me(caller: Caller) -> Json<MeResponse> {
-    Json(MeResponse {
+pub async fn me(
+    State(state): State<ControlState>,
+    caller: Caller,
+) -> Result<Json<MeResponse>, ApiError> {
+    Ok(Json(MeResponse {
+        is_admin: is_admin(&state, &caller).await?,
         user_id: caller.user_id,
         email: caller.email,
-        is_admin: caller.is_admin,
-    })
+    }))
 }
 
+/// Admin sees everyone's snippets, others only their own. What query asks for narrows that.
 pub async fn list_snippets(
     State(state): State<ControlState>,
     caller: Caller,
-    Query(query): Query<PageQuery>,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<SnippetListResponse>, ApiError> {
-    let limit = PageLimit::parse(query.parsed_limit()?)?;
-    let cursor = SnippetsCursor::parse(query.cursor.as_deref(), &state.signer)?;
-    let after = cursor.map(|c| (c.updated_at, c.id));
+    let limit = PageLimit::of(query.page.parsed_limit()?);
+    let cursor = SnippetsCursor::parse(query.page.cursor.as_deref(), &state.signer)?;
+    let text = query.q.trim();
+    fits(text, "search", MAX_LINE)?;
 
-    let rows = state
-        .repo
-        .list_routes_for_owner_page(
-            &caller.user_id,
-            after
-                .as_ref()
-                .map(|(updated_at, id)| (*updated_at, id.as_str())),
-            limit.as_i64() + 1,
-        )
-        .await?;
+    let admin = is_admin(&state, &caller).await?;
+    let filter = RouteFilter {
+        visible_to: (!admin).then_some(&caller.user_id),
+        owner: query.owner_id.as_deref(),
+        text: (!text.is_empty()).then_some(text),
+        after: cursor.as_ref().map(|c| (c.updated_at, c.id.as_str())),
+    };
+    let rows = state.repo.list_routes(&filter, limit.as_i64() + 1).await?;
     let (page, has_more) = take_page(rows, limit);
 
     let next_cursor = has_more.then(|| {
@@ -227,11 +241,12 @@ pub async fn list_snippets(
 pub async fn create_snippet(
     State(state): State<ControlState>,
     caller: Caller,
-    Json(req): Json<CreateRequest>,
+    Sent(req): Sent<CreateRequest>,
 ) -> Result<(StatusCode, Json<SnippetResponse>), ApiError> {
+    fits(&req.content, "text", MAX_TEXT)?;
     let content_type = normalize_content_type(req.content_type)?;
-    let title = normalize_annotation(req.title, "title", MAX_TITLE_LEN)?;
-    let description = normalize_annotation(req.description, "description", MAX_DESCRIPTION_LEN)?;
+    let title = normalize_annotation(req.title, "title", MAX_LINE)?;
+    let description = normalize_annotation(req.description, "description", MAX_NOTE)?;
 
     let hash = ContentHash::from_signed(state.signer.content_id(&req.content));
     let id = RouteId::from_signed(state.signer.random_id());
@@ -279,7 +294,7 @@ pub async fn update_snippet(
     State(state): State<ControlState>,
     caller: Caller,
     Path(raw_id): Path<String>,
-    Json(req): Json<UpdateRequest>,
+    Sent(req): Sent<UpdateRequest>,
 ) -> Result<Json<SnippetResponse>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
@@ -289,7 +304,7 @@ pub async fn update_snippet(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     if req.content.is_none()
         && req.content_type.is_none()
@@ -301,17 +316,20 @@ pub async fn update_snippet(
         ));
     }
 
+    if let Some(content) = &req.content {
+        fits(content, "text", MAX_TEXT)?;
+    }
     let content_type_patch = req
         .content_type
         .map(|requested| normalize_content_type(Some(requested)))
         .transpose()?;
     let title_patch = req
         .title
-        .map(|raw| normalize_annotation(Some(raw), "title", MAX_TITLE_LEN))
+        .map(|raw| normalize_annotation(Some(raw), "title", MAX_LINE))
         .transpose()?;
     let description_patch = req
         .description
-        .map(|raw| normalize_annotation(Some(raw), "description", MAX_DESCRIPTION_LEN))
+        .map(|raw| normalize_annotation(Some(raw), "description", MAX_NOTE))
         .transpose()?;
 
     let content = req.content;
@@ -353,7 +371,7 @@ pub async fn get_snippet(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<SnippetDetail>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let limit = PageLimit::parse(query.parsed_limit()?)?;
+    let limit = PageLimit::of(query.parsed_limit()?);
 
     let detail_page = state
         .repo
@@ -362,7 +380,7 @@ pub async fn get_snippet(
         .ok_or(ApiError::NotFound)?;
     let meta = detail_page.meta;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     let (history, history_next_cursor) = build_history_page(
         detail_page.history,
@@ -390,7 +408,7 @@ pub async fn get_snippet_history(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<HistoryPageResponse>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let limit = PageLimit::parse(query.parsed_limit()?)?;
+    let limit = PageLimit::of(query.parsed_limit()?);
     let cursor = HistoryCursor::parse(query.cursor.as_deref(), &state.signer)?;
 
     let meta = state
@@ -399,7 +417,7 @@ pub async fn get_snippet_history(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     // Cursor carries total from first page, else version numbers shift when ledger grows.
     let (after, snapshot_total, loaded_count_before) = match cursor {
@@ -479,7 +497,7 @@ pub async fn get_version(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     let content = state
         .repo
@@ -497,7 +515,7 @@ pub async fn restore_snippet(
     State(state): State<ControlState>,
     caller: Caller,
     Path(raw_id): Path<String>,
-    Json(req): Json<RestoreRequest>,
+    Sent(req): Sent<RestoreRequest>,
 ) -> Result<Json<SnippetResponse>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let hash =
@@ -509,7 +527,7 @@ pub async fn restore_snippet(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     let restored = finish(async move {
         let restored = state
@@ -534,12 +552,30 @@ pub async fn restore_snippet(
     }))
 }
 
-fn authorize_write(caller: &Caller, owner_id: Option<&str>) -> Result<(), ApiError> {
-    if caller.is_admin || owner_id == Some(caller.user_id.as_str()) {
+async fn is_admin(state: &ControlState, caller: &Caller) -> Result<bool, ApiError> {
+    Ok(caller.superuser || state.repo.is_admin(&caller.user_id).await?)
+}
+
+/// Owner first: database is asked only about someone else's snippet.
+async fn authorize(
+    state: &ControlState,
+    caller: &Caller,
+    owner_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if owner_id == Some(&caller.user_id) || is_admin(state, caller).await? {
         Ok(())
     } else {
         Err(ApiError::Forbidden)
     }
+}
+
+fn fits(text: &str, what: &str, most: usize) -> Result<(), ApiError> {
+    if text.len() <= most {
+        return Ok(());
+    }
+    Err(ApiError::BadRequest(format!(
+        "The {what} is longer than {most} bytes. Shorten it."
+    )))
 }
 
 fn normalize_annotation(
@@ -551,15 +587,8 @@ fn normalize_annotation(
         None => Ok(None),
         Some(v) => {
             let trimmed = v.trim().to_owned();
-            if trimmed.is_empty() {
-                Ok(None)
-            } else if trimmed.len() > max_len {
-                Err(ApiError::BadRequest(format!(
-                    "The {field} is longer than {max_len} bytes. Shorten it."
-                )))
-            } else {
-                Ok(Some(trimmed))
-            }
+            fits(&trimmed, field, max_len)?;
+            Ok((!trimmed.is_empty()).then_some(trimmed))
         }
     }
 }
@@ -570,11 +599,7 @@ fn normalize_content_type(requested: Option<String>) -> Result<String, ApiError>
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned());
 
-    if value.len() > MAX_CONTENT_TYPE_LEN {
-        return Err(ApiError::BadRequest(format!(
-            "The content type is longer than {MAX_CONTENT_TYPE_LEN} bytes. Shorten it."
-        )));
-    }
+    fits(&value, "content type", MAX_LINE)?;
     if HeaderValue::from_str(&value).is_err() {
         return Err(ApiError::BadRequest(
             "Enter a content type, like text/plain.".to_owned(),
@@ -599,7 +624,7 @@ mod tests {
 
     #[test]
     fn content_type_rejects_overlong() {
-        let long = "a".repeat(MAX_CONTENT_TYPE_LEN + 1);
+        let long = "a".repeat(MAX_LINE + 1);
         assert!(matches!(
             normalize_content_type(Some(long)),
             Err(ApiError::BadRequest(_))
@@ -611,36 +636,6 @@ mod tests {
         assert!(matches!(
             normalize_content_type(Some("bad\nvalue".to_owned())),
             Err(ApiError::BadRequest(_))
-        ));
-    }
-
-    #[test]
-    fn authorize_allows_owner_and_admin() {
-        let owner = Caller {
-            user_id: "u1".to_owned(),
-            email: None,
-            is_admin: false,
-        };
-        assert!(authorize_write(&owner, Some("u1")).is_ok());
-
-        let admin = Caller {
-            user_id: "root".to_owned(),
-            email: None,
-            is_admin: true,
-        };
-        assert!(authorize_write(&admin, Some("someone-else")).is_ok());
-    }
-
-    #[test]
-    fn authorize_rejects_other_user() {
-        let other = Caller {
-            user_id: "u2".to_owned(),
-            email: None,
-            is_admin: false,
-        };
-        assert!(matches!(
-            authorize_write(&other, Some("u1")),
-            Err(ApiError::Forbidden)
         ));
     }
 
@@ -691,17 +686,17 @@ mod tests {
 
     #[test]
     fn annotation_absent_yields_none() {
-        assert_eq!(normalize_annotation(None, "title", 255).unwrap(), None);
+        assert_eq!(normalize_annotation(None, "title", MAX_LINE).unwrap(), None);
     }
 
     #[test]
     fn annotation_empty_or_whitespace_yields_none() {
         assert_eq!(
-            normalize_annotation(Some(String::new()), "title", 255).unwrap(),
+            normalize_annotation(Some(String::new()), "title", MAX_LINE).unwrap(),
             None
         );
         assert_eq!(
-            normalize_annotation(Some("   ".to_owned()), "title", 255).unwrap(),
+            normalize_annotation(Some("   ".to_owned()), "title", MAX_LINE).unwrap(),
             None
         );
     }
@@ -709,16 +704,16 @@ mod tests {
     #[test]
     fn annotation_trims_whitespace() {
         assert_eq!(
-            normalize_annotation(Some("  hello  ".to_owned()), "title", 255).unwrap(),
+            normalize_annotation(Some("  hello  ".to_owned()), "title", MAX_LINE).unwrap(),
             Some("hello".to_owned())
         );
     }
 
     #[test]
     fn annotation_rejects_overlong() {
-        let long = "a".repeat(MAX_TITLE_LEN + 1);
+        let long = "a".repeat(MAX_LINE + 1);
         assert!(matches!(
-            normalize_annotation(Some(long), "title", MAX_TITLE_LEN),
+            normalize_annotation(Some(long), "title", MAX_LINE),
             Err(ApiError::BadRequest(_))
         ));
     }

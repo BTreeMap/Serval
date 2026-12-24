@@ -18,6 +18,12 @@ export interface AuthState extends Session {
 
 export const AuthContext = createContext<AuthState | null>(null);
 
+/** Owner, unless it is user. */
+export function useStranger({ owner_id: owner }: { owner_id: string | null }): string | undefined {
+    const { me } = useAuth();
+    return owner && owner !== me?.user_id ? owner : undefined;
+}
+
 export function useAuth(): AuthState {
     const ctx = useContext(AuthContext);
     if (!ctx) {
