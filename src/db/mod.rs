@@ -7,7 +7,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-pub use repo::{CreateRoute, Repository, RouteMetadataPatch};
+pub use repo::{CreateRoute, Repository, RouteFilter, RouteMetadataPatch};
 
 pub async fn connect(database_url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
     let pool = PgPoolOptions::new()

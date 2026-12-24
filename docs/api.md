@@ -10,7 +10,7 @@ Requests and responses are JSON, and timestamps are RFC 3339. An error has the f
 
 | Status | Meaning |
 |---|---|
-| 400 | A malformed id, field, limit or cursor, a field that is missing or too long, or a body not declared as `application/json` |
+| 400 | A malformed id, field, limit or cursor, a field that is missing, a field or search that is too long, or a body not declared as `application/json` |
 | 401 | A missing or invalid credential |
 | 403 | The caller is neither the owner nor an admin |
 | 404 | No such snippet or version |
@@ -24,13 +24,20 @@ Lists return pages of up to `limit` entries, newest first, where `limit` default
 |---|---|
 | `GET /api/auth-info` | The authentication mode and the public settings that the dashboard needs |
 | `GET /api/me` | The caller's `user_id` and `is_admin`, and the `email` in the token if there is one |
-| `GET /api/snippets` | The caller's snippets, by time of last change |
+| `GET /api/snippets` | The caller's snippets, or everyone's for an admin, by time of the newest version |
 | `POST /api/snippets` | Creates a snippet and returns 201 with its `id` |
 | `GET /api/snippets/{id}` | Metadata and the newest page of versions |
 | `PATCH /api/snippets/{id}` | Changes the fields that are present |
 | `GET /api/snippets/{id}/history` | Older versions |
 | `GET /api/snippets/{id}/versions/{hash}` | The text of one version |
 | `POST /api/snippets/{id}/restore` | Makes an earlier version current |
+
+Two parameters narrow the list of snippets. Send them again with each cursor:
+
+| Parameter | Matches |
+|---|---|
+| `q` | Part of the title, ignoring case, or of the id, case-sensitive |
+| `owner_id` | The owner's id. Another user's id gives an empty list, except to an admin |
 
 A snippet has a `content` and, optionally, a `title`, a `description` and a `content_type`, which defaults to `text/plain; charset=utf-8`. An empty string clears a title or a description.
 

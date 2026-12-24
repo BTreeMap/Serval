@@ -1,6 +1,6 @@
 //! Change to several tables = one statement or one transaction. Blocks are written once, ledger only grows.
 
-use sqlx::PgPool;
+use sqlx::{PgPool, QueryBuilder};
 
 use super::models::{
     CacheMode, ContentHash, DeliveryRecord, HistoryEntry, RouteAnnotations, RouteDetailPage,
@@ -23,6 +23,18 @@ pub struct RouteMetadataPatch<'a> {
     pub content_type: Option<&'a str>,
     pub title: Option<Option<&'a str>>,
     pub description: Option<Option<&'a str>>,
+}
+
+/// `None` narrows nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RouteFilter<'a> {
+    /// Who asks. `None`: admin.
+    pub visible_to: Option<&'a str>,
+    pub owner: Option<&'a str>,
+    /// In title without case, in id with it.
+    pub text: Option<&'a str>,
+    /// Last row caller has.
+    pub after: Option<(chrono::DateTime<chrono::Utc>, &'a str)>,
 }
 
 /// Binds as `$2` to `$7`. Flag beside each value tells "clear" from "leave".
@@ -111,7 +123,7 @@ impl Repository {
                 SELECT $8::text, $9::text FROM routes WHERE id = $1
                 ON CONFLICT DO NOTHING
             ), edited AS (
-                UPDATE routes SET target_hash = $8, ",
+                UPDATE routes SET target_hash = $8, updated_at = now(), ",
             set_metadata!(),
             " WHERE id = $1 RETURNING id, content_type, title, description
             ), version AS (
@@ -347,11 +359,10 @@ impl Repository {
         }))
     }
 
-    /// `after`: last row caller has. `fetch_limit`: page plus one, which says whether more follows.
-    pub async fn list_routes_for_owner_page(
+    /// Newest first. `fetch_limit`: page plus one, which says whether more follows.
+    pub async fn list_routes(
         &self,
-        owner_id: &str,
-        after: Option<(chrono::DateTime<chrono::Utc>, &str)>,
+        filter: &RouteFilter<'_>,
         fetch_limit: i64,
     ) -> Result<Vec<RouteSummary>, sqlx::Error> {
         type Row = (
@@ -363,63 +374,35 @@ impl Repository {
             chrono::DateTime<chrono::Utc>,
         );
 
-        let rows = if let Some((after_updated_at, after_id)) = after {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT r.id,
-                       r.content_type,
-                       r.title,
-                       r.description,
-                       r.owner_id,
-                       latest.changed_at AS updated_at
-                FROM routes r
-                JOIN LATERAL (
-                    SELECT h.changed_at
-                    FROM pointer_history h
-                    WHERE h.route_id = r.id
-                    ORDER BY h.changed_at DESC, h.id DESC
-                    LIMIT 1
-                ) latest ON TRUE
-                WHERE r.owner_id = $1
-                  AND (latest.changed_at, r.id) < ($2, $3)
-                ORDER BY latest.changed_at DESC, r.id DESC
-                LIMIT $4
-                ",
-            )
-            .bind(owner_id)
-            .bind(after_updated_at)
-            .bind(after_id)
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT r.id,
-                       r.content_type,
-                       r.title,
-                       r.description,
-                       r.owner_id,
-                       latest.changed_at AS updated_at
-                FROM routes r
-                JOIN LATERAL (
-                    SELECT h.changed_at
-                    FROM pointer_history h
-                    WHERE h.route_id = r.id
-                    ORDER BY h.changed_at DESC, h.id DESC
-                    LIMIT 1
-                ) latest ON TRUE
-                WHERE r.owner_id = $1
-                ORDER BY latest.changed_at DESC, r.id DESC
-                LIMIT $2
-                ",
-            )
-            .bind(owner_id)
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        };
+        let mut query = QueryBuilder::new(
+            "SELECT id, content_type, title, description, owner_id, updated_at
+             FROM routes WHERE TRUE",
+        );
+        for owner in [filter.visible_to, filter.owner].into_iter().flatten() {
+            query.push(" AND owner_id = ").push_bind(owner);
+        }
+        if let Some(text) = filter.text {
+            let pattern = format!("%{}%", escape_like(text));
+            query
+                .push(" AND (title ILIKE ")
+                .push_bind(pattern.clone())
+                .push(" OR id LIKE ")
+                .push_bind(pattern)
+                .push(")");
+        }
+        if let Some((updated_at, id)) = filter.after {
+            query
+                .push(" AND (updated_at, id) < (")
+                .push_bind(updated_at)
+                .push(", ")
+                .push_bind(id)
+                .push(")");
+        }
+        query
+            .push(" ORDER BY updated_at DESC, id DESC LIMIT ")
+            .push_bind(fetch_limit);
 
+        let rows: Vec<Row> = query.build_query_as().fetch_all(&self.pool).await?;
         Ok(rows
             .into_iter()
             .map(
@@ -437,7 +420,7 @@ impl Repository {
             .collect())
     }
 
-    /// As [`Self::list_routes_for_owner_page`].
+    /// Newest first. `after`, `fetch_limit`: as [`Self::list_routes`].
     pub async fn list_history_page(
         &self,
         id: &RouteId,
@@ -525,7 +508,7 @@ impl Repository {
             r"
             WITH updated_route AS (
                 UPDATE routes
-                SET target_hash = $2
+                SET target_hash = $2, updated_at = now()
                 WHERE id = $1
                   AND EXISTS (
                       SELECT 1
@@ -549,4 +532,10 @@ impl Repository {
 
         Ok(history_id.is_some())
     }
+}
+
+fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }

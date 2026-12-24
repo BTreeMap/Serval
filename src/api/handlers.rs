@@ -10,7 +10,7 @@ use super::pagination::{HistoryCursor, PageLimit, SnippetsCursor, take_page};
 use super::sent::Sent;
 use crate::crypto::IdSigner;
 use crate::db::models::{ContentHash, HistoryEntry, RouteAnnotations, RouteId};
-use crate::db::{CreateRoute, RouteMetadataPatch};
+use crate::db::{CreateRoute, RouteFilter, RouteMetadataPatch};
 use crate::state::ControlState;
 
 const DEFAULT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -68,6 +68,15 @@ impl PageQuery {
             })
             .transpose()
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery {
+    #[serde(flatten)]
+    pub page: PageQuery,
+    #[serde(default)]
+    pub q: String,
+    pub owner_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -182,25 +191,25 @@ pub async fn me(
     }))
 }
 
+/// Admin sees everyone's snippets, others only their own. What query asks for narrows that.
 pub async fn list_snippets(
     State(state): State<ControlState>,
     caller: Caller,
-    Query(query): Query<PageQuery>,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<SnippetListResponse>, ApiError> {
-    let limit = PageLimit::of(query.parsed_limit()?);
-    let cursor = SnippetsCursor::parse(query.cursor.as_deref(), &state.signer)?;
-    let after = cursor.map(|c| (c.updated_at, c.id));
+    let limit = PageLimit::of(query.page.parsed_limit()?);
+    let cursor = SnippetsCursor::parse(query.page.cursor.as_deref(), &state.signer)?;
+    let text = query.q.trim();
+    fits(text, "search", MAX_LINE)?;
 
-    let rows = state
-        .repo
-        .list_routes_for_owner_page(
-            &caller.user_id,
-            after
-                .as_ref()
-                .map(|(updated_at, id)| (*updated_at, id.as_str())),
-            limit.as_i64() + 1,
-        )
-        .await?;
+    let admin = is_admin(&state, &caller).await?;
+    let filter = RouteFilter {
+        visible_to: (!admin).then_some(&caller.user_id),
+        owner: query.owner_id.as_deref(),
+        text: (!text.is_empty()).then_some(text),
+        after: cursor.as_ref().map(|c| (c.updated_at, c.id.as_str())),
+    };
+    let rows = state.repo.list_routes(&filter, limit.as_i64() + 1).await?;
     let (page, has_more) = take_page(rows, limit);
 
     let next_cursor = has_more.then(|| {

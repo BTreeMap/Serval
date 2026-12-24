@@ -34,6 +34,7 @@ Ranked; earlier wins on conflict.
 - Schema change additive. New `NOT NULL` column needs default or backfill. Never drop or rename populated column or table without copy that keeps data.
 - `content_blocks` write-once: `INSERT ... ON CONFLICT DO NOTHING`. Never `UPDATE`, never `DELETE`.
 - `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. Each content `PATCH` and each restore appends one row, also when content is identical to current. Metadata change (`content_type`, `title`, `description`) appends no row.
+- `routes.updated_at` = `changed_at` of newest ledger row. Statement that appends row sets it. Lists sort by it: page of owner or of everyone = one index scan. Search has no index on purpose: index would slow every create, scan of titles is cheap. Never search text: 20,000 snippets of 10 KB took over 1 s.
 - `PATCH` checks every field first, then saves all in one statement (`Repository::update_route`): refused edit saves nothing.
 - Nothing deletes routes, blocks or history rows.
 - Every snippet = editable row in `routes`. No immutable snippet kind. Content id addresses one version; it is not a row in `routes`.
@@ -75,7 +76,7 @@ Ranked; earlier wins on conflict.
 ## 4. Authority lives in types
 
 - `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, asks no database. Identity = `sub` alone. Users are not stored; table `admins` names admins, only CLI writes it. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
-- Route read or write needs owner or admin (`authorize`): owner first, so `admins` is read only for someone else's snippet and `/api/me`. List returns caller's own routes only.
+- Route read or write needs owner or admin (`authorize`): owner first, so `admins` is read only for someone else's snippet and `/api/me`. List, search: `RouteFilter::visible_to` says what caller may see (`None`: admin), `owner_id` and `q` only narrow it. Same rule in Lynx.
 - Version preview and restore accept hash only when it is in that route's ledger. No path reads arbitrary blocks.
 - `RouteId`, `ContentHash` validate in `parse` at boundary; `PageLimit::of` brings any limit into 1..=50. `from_signed` only for signer output.
 - Malformed id: Control Plane `400`, Data Plane `404`.

@@ -498,6 +498,25 @@ impl OAuthHarness {
         }
         req.send().await.expect("request").status()
     }
+
+    /// Titles, in order of list.
+    async fn titles_as(&self, sub: &str, query: &[(&str, &str)]) -> Vec<String> {
+        let resp = self
+            .client
+            .get(format!("{}/api/snippets", self.control_base))
+            .bearer_auth(self.token(sub))
+            .query(query)
+            .send()
+            .await
+            .expect("list request");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK, "{sub} {query:?}");
+        let page: Value = resp.json().await.expect("list json");
+        let snippets = page["snippets"].as_array().expect("snippets");
+        snippets
+            .iter()
+            .map(|s| s["title"].as_str().expect("title").to_owned())
+            .collect()
+    }
 }
 
 #[tokio::test]
@@ -963,6 +982,37 @@ async fn list_snippets_pages_without_overlap() {
     );
 }
 
+/// Time of newest version stands twice: in its row and in ledger.
+#[tokio::test]
+async fn a_new_version_moves_a_snippet_to_the_top() {
+    let h = Harness::start().await;
+    let mut ids = Vec::new();
+    for title in ["first", "second"] {
+        let created = h.create(json!({ "content": "one", "title": title })).await;
+        ids.push(created["id"].as_str().unwrap().to_owned());
+    }
+    let id = ids[0].as_str();
+    let top = async || {
+        let list = h.list(&[]).await["snippets"].clone();
+        for snippet in list.as_array().unwrap() {
+            let newest = &h.detail(snippet["id"].as_str().unwrap()).await["history"][0];
+            assert_eq!(snippet["updated_at"], newest["changed_at"]);
+        }
+        list[0]["id"].as_str().unwrap().to_owned()
+    };
+
+    assert_eq!(top().await, ids[1]);
+    h.update_title(id, "renamed").await;
+    assert_eq!(top().await, ids[1], "a title is no version");
+    h.update(id, "two").await;
+    assert_eq!(top().await, ids[0]);
+
+    h.update(&ids[1], "two").await;
+    let one = h.detail(id).await["history"][1]["target_hash"].clone();
+    h.restore(id, one.as_str().unwrap()).await;
+    assert_eq!(top().await, ids[0]);
+}
+
 #[tokio::test]
 async fn list_snippets_rejects_invalid_limit_and_cursor() {
     let h = Harness::start().await;
@@ -1149,6 +1199,60 @@ async fn ownership_forbids_cross_user_access() {
         0,
         "bob must not see alice's snippets in his own listing"
     );
+}
+
+#[tokio::test]
+async fn admins_list_and_search_everyone_and_others_themselves() {
+    let h = OAuthHarness::start().await;
+    h.repo.promote("root").await.unwrap();
+    let mut ids = Vec::new();
+    for (sub, title) in [
+        ("ann", "Router ÉTÉ"),
+        ("joe", "router 100%"),
+        ("ann", "50 routers"),
+        ("root", "a_b\\c"),
+    ] {
+        let body = json!({ "content": "text", "title": title });
+        ids.push(h.create_as(sub, body).await["id"].clone());
+    }
+    let joes = ids[1].as_str().unwrap();
+
+    type Query<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Query<'_>, &[&str]); 14] = [
+        (
+            "root",
+            &[],
+            &["a_b\\c", "50 routers", "router 100%", "Router ÉTÉ"],
+        ),
+        ("ann", &[], &["50 routers", "Router ÉTÉ"]),
+        ("eve", &[], &[]),
+        (
+            "root",
+            &[("q", " ROUTER ")],
+            &["50 routers", "router 100%", "Router ÉTÉ"],
+        ),
+        ("ann", &[("q", "router")], &["50 routers", "Router ÉTÉ"]),
+        ("ann", &[("q", "été")], &["Router ÉTÉ"]),
+        // Wildcards of `LIKE` are plain text.
+        ("root", &[("q", "0%")], &["router 100%"]),
+        ("root", &[("q", "a_b\\")], &["a_b\\c"]),
+        ("root", &[("q", &joes[8..40])], &["router 100%"]),
+        ("ann", &[("q", &joes[8..40])], &[]),
+        ("root", &[("owner_id", "joe")], &["router 100%"]),
+        ("root", &[("owner_id", "ann"), ("q", "50")], &["50 routers"]),
+        ("ann", &[("owner_id", "ann"), ("q", "50")], &["50 routers"]),
+        // Someone else's, asked for by name: narrows own ones to none.
+        ("ann", &[("owner_id", "joe")], &[]),
+    ];
+    for (sub, query, expected) in cases {
+        assert_eq!(h.titles_as(sub, query).await, expected, "{sub} {query:?}");
+    }
+
+    for (q, status) in [("a".repeat(1024), 200), ("a".repeat(1025), 400)] {
+        let path = format!("/api/snippets?q={q}");
+        let found = h.status_as(Some("ann"), reqwest::Method::GET, &path, None);
+        assert_eq!(found.await, status);
+    }
 }
 
 #[tokio::test]

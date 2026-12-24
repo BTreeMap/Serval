@@ -61,7 +61,12 @@ Create an Access application for the control plane's hostname and copy its AUD t
 
 ## Authorization
 
-A snippet belongs to the user who created it, and only its owner and admins can open, edit or restore it through the control plane. Listing returns the caller's own snippets, for admins as well, so an admin opens another user's snippet by its id.
+A snippet belongs to the user who created it.
+
+| Operation | Permitted to |
+|---|---|
+| List and search | Every user for their own snippets, admins for all snippets |
+| Open, edit and restore through the control plane | The snippet's owner and admins |
 
 The admin role is stored in Serval's database and can only be changed with the CLI. No token claim grants it, so a change at the identity provider cannot create an admin.
 
@@ -131,12 +136,15 @@ Serval applies its schema migrations when it starts and records them in the data
 | Text of a snippet | 8 MiB | 400 |
 | `title`, `content_type` | 1,024 bytes | 400 |
 | `description` | 16 KiB | 400 |
+| Text of a search | 1,024 bytes | 400 |
 | Request line and headers on the data plane | 16 KiB, 64 headers | 431, and the connection closes |
 | Time to send a request's headers | 30 s | The connection closes |
 | Idle time between requests | 120 s | The connection closes |
 | Time that a response may be blocked on a slow client | 30 s | The connection closes |
 
 The dashboard allows a quarter of each length, counted in UTF-16 units. A unit takes at most 3 bytes, so the API accepts whatever the dashboard does.
+
+A search has no index, because an index would slow every new snippet down. It reads titles and ids, newest first, until it has filled a page. If nothing matches it reads them all, which took 9 ms with 20,000 snippets on PostgreSQL 16.
 
 A response can be larger than the snippet, because a value is copied into every placeholder with its name: a snippet that repeats one placeholder 1,000 times can return about 16 MB. Serval streams such a response in pieces, so its memory use does not grow with the length.
 
