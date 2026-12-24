@@ -90,4 +90,4 @@ To upgrade, run `docker compose pull` and `docker compose up -d`. Serval updates
 
 [AGENTS.md](AGENTS.md) has the build commands and the rules every change follows.
 
-MIT licensed. Serval has three siblings: [Lynx](https://github.com/BTreeMap/Lynx) shortens links, [Eider](https://github.com/BTreeMap/Eider) keeps a list of your DuckDuckGo aliases, and [Nuthatch](https://github.com/BTreeMap/Nuthatch) is a server for the Bitwarden apps.
+MIT licensed.
