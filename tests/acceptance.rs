@@ -770,6 +770,49 @@ async fn title_and_description_are_metadata_only() {
     );
 }
 
+/// Longest that page allows, in script that takes most bytes. Then one byte more than server allows.
+#[tokio::test]
+async fn whatever_the_page_allows_is_saved_whole() {
+    let h = Harness::start().await;
+    let longest = |units: usize| "\u{5b57}".repeat(units);
+    let body =
+        json!({ "content": longest(2 << 20), "title": longest(256), "description": longest(4096) });
+    let created = h.create(body.clone()).await;
+    let id = created["id"].as_str().expect("id");
+    let detail = h.detail(id).await;
+    assert!(detail["title"] == body["title"] && detail["description"] == body["description"]);
+    assert!(body["content"] == h.deliver(id).await.0);
+    // 2 MiB of these take 12 MiB as JSON
+    h.create(json!({ "content": "\u{1}".repeat(2 << 20) }))
+        .await;
+
+    for (field, most) in [
+        ("title", 1 << 10),
+        ("content_type", 1 << 10),
+        ("description", 16 << 10),
+        ("content", 8 << 20),
+    ] {
+        let mut body = json!({ "content": "x" });
+        body[field] = json!("a".repeat(most));
+        assert_eq!(
+            h.create_status(body.clone()).await,
+            reqwest::StatusCode::CREATED,
+            "{field}"
+        );
+        body[field] = json!("a".repeat(most + 1));
+        assert_eq!(
+            h.create_status(body).await,
+            reqwest::StatusCode::BAD_REQUEST,
+            "{field}"
+        );
+    }
+    let body = json!({ "content": "a".repeat(16 << 20) });
+    assert_eq!(
+        h.create_status(body).await,
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
 #[tokio::test]
 async fn etag_and_conditional_get() {
     let h = Harness::start().await;
@@ -924,16 +967,8 @@ async fn list_snippets_pages_without_overlap() {
 async fn list_snippets_rejects_invalid_limit_and_cursor() {
     let h = Harness::start().await;
 
-    assert_eq!(
-        h.list_status(&[("limit", "0")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit=0 must be rejected"
-    );
-    assert_eq!(
-        h.list_status(&[("limit", "51")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit over the cap must be rejected"
-    );
+    let asked = h.list(&[("limit", "1000")]).await;
+    assert_eq!(asked["limit"], json!(50), "a larger limit is lowered");
     assert_eq!(
         h.list_status(&[("limit", "not-a-number")]).await,
         reqwest::StatusCode::BAD_REQUEST,
@@ -1037,16 +1072,8 @@ async fn history_page_rejects_invalid_limit_and_cursor() {
     // Else list has no next page, so no cursor.
     h.create(json!({ "content": "other snippet" })).await;
 
-    assert_eq!(
-        h.history_status(&id, &[("limit", "0")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit=0 must be rejected"
-    );
-    assert_eq!(
-        h.history_status(&id, &[("limit", "51")]).await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "limit over the cap must be rejected"
-    );
+    let asked = h.history_page(&id, &[("limit", "1000")]).await;
+    assert_eq!(asked["limit"], json!(50));
     assert_eq!(
         h.history_status(&id, &[("cursor", "garbage")]).await,
         reqwest::StatusCode::BAD_REQUEST,
@@ -1440,8 +1467,8 @@ async fn an_edit_is_saved_whole_or_not_at_all() {
     let before = h.detail(&id).await;
 
     for bad in [
-        json!({ "content": "v1", "title": "a".repeat(256) }),
-        json!({ "content": "v1", "description": "a".repeat(4097) }),
+        json!({ "content": "v1", "title": "a".repeat(1025) }),
+        json!({ "content": "v1", "description": "a".repeat(16385) }),
         json!({ "content": "v1", "content_type": "bad\nvalue" }),
     ] {
         let path = format!("/api/snippets/{id}");
@@ -1476,25 +1503,6 @@ async fn create_and_update_reject_invalid_metadata() {
         reqwest::StatusCode::BAD_REQUEST,
         "a content_type with illegal header bytes must be rejected at create"
     );
-    assert_eq!(
-        h.create_status(json!({ "content": "x", "content_type": "a".repeat(256) }))
-            .await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "an overlong content_type must be rejected at create"
-    );
-    assert_eq!(
-        h.create_status(json!({ "content": "x", "title": "a".repeat(256) }))
-            .await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "an overlong title must be rejected at create"
-    );
-    assert_eq!(
-        h.create_status(json!({ "content": "x", "description": "a".repeat(4097) }))
-            .await,
-        reqwest::StatusCode::BAD_REQUEST,
-        "an overlong description must be rejected at create"
-    );
-
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     assert_eq!(

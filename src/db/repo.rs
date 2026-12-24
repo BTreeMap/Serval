@@ -28,8 +28,8 @@ pub struct RouteMetadataPatch<'a> {
 /// Binds as `$2` to `$7`. Flag beside each value tells "clear" from "leave".
 macro_rules! set_metadata {
     () => {
-        "content_type = CASE WHEN $2 THEN $3::varchar ELSE content_type END,
-         title = CASE WHEN $4 THEN $5::varchar ELSE title END,
+        "content_type = CASE WHEN $2 THEN $3::text ELSE content_type END,
+         title = CASE WHEN $4 THEN $5::text ELSE title END,
          description = CASE WHEN $6 THEN $7::text ELSE description END"
     };
 }
@@ -108,7 +108,7 @@ impl Repository {
         const CONTENT: &str = concat!(
             "WITH block AS (
                 INSERT INTO content_blocks (hash_id, content)
-                SELECT $8::varchar, $9::text FROM routes WHERE id = $1
+                SELECT $8::text, $9::text FROM routes WHERE id = $1
                 ON CONFLICT DO NOTHING
             ), edited AS (
                 UPDATE routes SET target_hash = $8, ",
@@ -157,7 +157,7 @@ impl Repository {
                 JOIN content_blocks c ON c.hash_id = r.target_hash
                 WHERE r.id = $1
             UNION ALL
-                SELECT c.content, NULL::varchar, c.hash_id, FALSE AS via_route
+                SELECT c.content, NULL::text, c.hash_id, FALSE AS via_route
                 FROM content_blocks c
                 WHERE c.hash_id = $1
             ",

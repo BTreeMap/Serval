@@ -7,15 +7,17 @@ use super::error::ApiError;
 use super::extract::Caller;
 use super::finish::finish;
 use super::pagination::{HistoryCursor, PageLimit, SnippetsCursor, take_page};
+use super::sent::Sent;
 use crate::crypto::IdSigner;
 use crate::db::models::{ContentHash, HistoryEntry, RouteAnnotations, RouteId};
 use crate::db::{CreateRoute, RouteMetadataPatch};
 use crate::state::ControlState;
 
 const DEFAULT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
-const MAX_CONTENT_TYPE_LEN: usize = 255;
-const MAX_TITLE_LEN: usize = 255;
-const MAX_DESCRIPTION_LEN: usize = 4096;
+/// Bytes. Page allows a quarter, in UTF-16 units of 3 bytes at most.
+const MAX_LINE: usize = 1 << 10;
+const MAX_NOTE: usize = 16 << 10;
+const MAX_TEXT: usize = 8 << 20;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRequest {
@@ -182,7 +184,7 @@ pub async fn list_snippets(
     caller: Caller,
     Query(query): Query<PageQuery>,
 ) -> Result<Json<SnippetListResponse>, ApiError> {
-    let limit = PageLimit::parse(query.parsed_limit()?)?;
+    let limit = PageLimit::of(query.parsed_limit()?);
     let cursor = SnippetsCursor::parse(query.cursor.as_deref(), &state.signer)?;
     let after = cursor.map(|c| (c.updated_at, c.id));
 
@@ -227,11 +229,12 @@ pub async fn list_snippets(
 pub async fn create_snippet(
     State(state): State<ControlState>,
     caller: Caller,
-    Json(req): Json<CreateRequest>,
+    Sent(req): Sent<CreateRequest>,
 ) -> Result<(StatusCode, Json<SnippetResponse>), ApiError> {
+    fits(&req.content, "text", MAX_TEXT)?;
     let content_type = normalize_content_type(req.content_type)?;
-    let title = normalize_annotation(req.title, "title", MAX_TITLE_LEN)?;
-    let description = normalize_annotation(req.description, "description", MAX_DESCRIPTION_LEN)?;
+    let title = normalize_annotation(req.title, "title", MAX_LINE)?;
+    let description = normalize_annotation(req.description, "description", MAX_NOTE)?;
 
     let hash = ContentHash::from_signed(state.signer.content_id(&req.content));
     let id = RouteId::from_signed(state.signer.random_id());
@@ -279,7 +282,7 @@ pub async fn update_snippet(
     State(state): State<ControlState>,
     caller: Caller,
     Path(raw_id): Path<String>,
-    Json(req): Json<UpdateRequest>,
+    Sent(req): Sent<UpdateRequest>,
 ) -> Result<Json<SnippetResponse>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
@@ -301,17 +304,20 @@ pub async fn update_snippet(
         ));
     }
 
+    if let Some(content) = &req.content {
+        fits(content, "text", MAX_TEXT)?;
+    }
     let content_type_patch = req
         .content_type
         .map(|requested| normalize_content_type(Some(requested)))
         .transpose()?;
     let title_patch = req
         .title
-        .map(|raw| normalize_annotation(Some(raw), "title", MAX_TITLE_LEN))
+        .map(|raw| normalize_annotation(Some(raw), "title", MAX_LINE))
         .transpose()?;
     let description_patch = req
         .description
-        .map(|raw| normalize_annotation(Some(raw), "description", MAX_DESCRIPTION_LEN))
+        .map(|raw| normalize_annotation(Some(raw), "description", MAX_NOTE))
         .transpose()?;
 
     let content = req.content;
@@ -353,7 +359,7 @@ pub async fn get_snippet(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<SnippetDetail>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let limit = PageLimit::parse(query.parsed_limit()?)?;
+    let limit = PageLimit::of(query.parsed_limit()?);
 
     let detail_page = state
         .repo
@@ -390,7 +396,7 @@ pub async fn get_snippet_history(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<HistoryPageResponse>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let limit = PageLimit::parse(query.parsed_limit()?)?;
+    let limit = PageLimit::of(query.parsed_limit()?);
     let cursor = HistoryCursor::parse(query.cursor.as_deref(), &state.signer)?;
 
     let meta = state
@@ -497,7 +503,7 @@ pub async fn restore_snippet(
     State(state): State<ControlState>,
     caller: Caller,
     Path(raw_id): Path<String>,
-    Json(req): Json<RestoreRequest>,
+    Sent(req): Sent<RestoreRequest>,
 ) -> Result<Json<SnippetResponse>, ApiError> {
     let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let hash =
@@ -542,6 +548,15 @@ fn authorize_write(caller: &Caller, owner_id: Option<&str>) -> Result<(), ApiErr
     }
 }
 
+fn fits(text: &str, what: &str, most: usize) -> Result<(), ApiError> {
+    if text.len() <= most {
+        return Ok(());
+    }
+    Err(ApiError::BadRequest(format!(
+        "The {what} is longer than {most} bytes. Shorten it."
+    )))
+}
+
 fn normalize_annotation(
     value: Option<String>,
     field: &str,
@@ -551,15 +566,8 @@ fn normalize_annotation(
         None => Ok(None),
         Some(v) => {
             let trimmed = v.trim().to_owned();
-            if trimmed.is_empty() {
-                Ok(None)
-            } else if trimmed.len() > max_len {
-                Err(ApiError::BadRequest(format!(
-                    "The {field} is longer than {max_len} bytes. Shorten it."
-                )))
-            } else {
-                Ok(Some(trimmed))
-            }
+            fits(&trimmed, field, max_len)?;
+            Ok((!trimmed.is_empty()).then_some(trimmed))
         }
     }
 }
@@ -570,11 +578,7 @@ fn normalize_content_type(requested: Option<String>) -> Result<String, ApiError>
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned());
 
-    if value.len() > MAX_CONTENT_TYPE_LEN {
-        return Err(ApiError::BadRequest(format!(
-            "The content type is longer than {MAX_CONTENT_TYPE_LEN} bytes. Shorten it."
-        )));
-    }
+    fits(&value, "content type", MAX_LINE)?;
     if HeaderValue::from_str(&value).is_err() {
         return Err(ApiError::BadRequest(
             "Enter a content type, like text/plain.".to_owned(),
@@ -599,7 +603,7 @@ mod tests {
 
     #[test]
     fn content_type_rejects_overlong() {
-        let long = "a".repeat(MAX_CONTENT_TYPE_LEN + 1);
+        let long = "a".repeat(MAX_LINE + 1);
         assert!(matches!(
             normalize_content_type(Some(long)),
             Err(ApiError::BadRequest(_))
@@ -691,17 +695,17 @@ mod tests {
 
     #[test]
     fn annotation_absent_yields_none() {
-        assert_eq!(normalize_annotation(None, "title", 255).unwrap(), None);
+        assert_eq!(normalize_annotation(None, "title", MAX_LINE).unwrap(), None);
     }
 
     #[test]
     fn annotation_empty_or_whitespace_yields_none() {
         assert_eq!(
-            normalize_annotation(Some(String::new()), "title", 255).unwrap(),
+            normalize_annotation(Some(String::new()), "title", MAX_LINE).unwrap(),
             None
         );
         assert_eq!(
-            normalize_annotation(Some("   ".to_owned()), "title", 255).unwrap(),
+            normalize_annotation(Some("   ".to_owned()), "title", MAX_LINE).unwrap(),
             None
         );
     }
@@ -709,16 +713,16 @@ mod tests {
     #[test]
     fn annotation_trims_whitespace() {
         assert_eq!(
-            normalize_annotation(Some("  hello  ".to_owned()), "title", 255).unwrap(),
+            normalize_annotation(Some("  hello  ".to_owned()), "title", MAX_LINE).unwrap(),
             Some("hello".to_owned())
         );
     }
 
     #[test]
     fn annotation_rejects_overlong() {
-        let long = "a".repeat(MAX_TITLE_LEN + 1);
+        let long = "a".repeat(MAX_LINE + 1);
         assert!(matches!(
-            normalize_annotation(Some(long), "title", MAX_TITLE_LEN),
+            normalize_annotation(Some(long), "title", MAX_LINE),
             Err(ApiError::BadRequest(_))
         ));
     }

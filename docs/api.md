@@ -6,18 +6,17 @@ The control plane (port 8080) offers a JSON API to write and inspect snippets, a
 
 Every endpoint under `/api` except `/api/auth-info` needs the credential of the configured `AUTH_MODE`. With `oauth`, send the token as `Authorization: Bearer <token>`. The API sends no CORS headers, so browsers allow calls from its own origin only.
 
-Requests and responses are JSON, and timestamps are RFC 3339. An error has the form `{"error": "<message>"}`, except that a body Serval cannot decode is refused with a message in plain text.
+Requests and responses are JSON, and timestamps are RFC 3339. An error has the form `{"error": "<message>"}`.
 
 | Status | Meaning |
 |---|---|
-| 400 | A malformed id, field, limit or cursor |
+| 400 | A malformed id, field, limit or cursor, a field that is missing or too long, or a body not declared as `application/json` |
 | 401 | A missing or invalid credential |
 | 403 | The caller is neither the owner nor an admin |
 | 404 | No such snippet or version |
-| 413 | The body is larger than 2 MiB |
-| 415, 422 | The body is not declared as JSON, or lacks a field |
+| 413 | The body is larger than 16 MiB |
 
-Lists return pages of up to `limit` entries, newest first, where `limit` is 1 to 50 and defaults to 50. A page that has a successor comes with an opaque, signed cursor, which the client sends back as `cursor` to get the next one.
+Lists return pages of up to `limit` entries, newest first, where `limit` defaults to 50, and a larger one counts as 50. A page that has a successor comes with an opaque, signed cursor, which the client sends back as `cursor` to get the next one.
 
 ## Control plane
 

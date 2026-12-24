@@ -77,7 +77,7 @@ The [operations guide](docs/operations.md) covers OpenID Connect, admins, caches
 - Whoever has a snippet's URL can read it. Port 3000 has no sign-in, so share a URL as you would share the text.
 - Nothing can be deleted. Snippets and their versions stay in the database, and their URLs keep working.
 - Values from the query string go into the text as they are. Serval does not escape them.
-- A snippet is UTF-8 text of up to 2 MB.
+- A snippet is UTF-8 text of up to 2 million characters.
 - Run one Serval per database. A second one would not notice an edit made through the first.
 
 ## Backups and upgrades

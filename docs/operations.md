@@ -127,15 +127,18 @@ Serval applies its schema migrations when it starts and records them in the data
 
 | Resource | Limit | Beyond it |
 |---|---|---|
-| Body of an API request | 2 MiB | 413 |
-| `title`, `content_type` | 255 bytes | 400 |
-| `description` | 4,096 bytes | 400 |
+| Body of an API request | 16 MiB | 413 |
+| Text of a snippet | 8 MiB | 400 |
+| `title`, `content_type` | 1,024 bytes | 400 |
+| `description` | 16 KiB | 400 |
 | Request line and headers on the data plane | 16 KiB, 64 headers | 431, and the connection closes |
 | Time to send a request's headers | 30 s | The connection closes |
 | Idle time between requests | 120 s | The connection closes |
 | Time that a response may be blocked on a slow client | 30 s | The connection closes |
 
-A response can be larger than 2 MiB, because a value is copied into every placeholder with its name: a snippet that repeats one placeholder 1,000 times can return about 16 MB. Serval streams such a response in pieces, so its memory use does not grow with the length.
+The dashboard allows a quarter of each length, counted in UTF-16 units. A unit takes at most 3 bytes, so the API accepts whatever the dashboard does.
+
+A response can be larger than the snippet, because a value is copied into every placeholder with its name: a snippet that repeats one placeholder 1,000 times can return about 16 MB. Serval streams such a response in pieces, so its memory use does not grow with the length.
 
 ## Configuration
 
