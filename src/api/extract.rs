@@ -31,14 +31,12 @@ impl FromRequestParts<ControlState> for Caller {
                 AuthError::InvalidToken(_) => ApiError::Unauthorized,
             })?;
 
-        state.repo.upsert_user(&identity.user_id).await?;
-
-        let is_admin = identity.dev_superuser || state.repo.is_admin(&identity.user_id).await?;
+        let is_admin = state.repo.seen(&identity.user_id).await?;
 
         Ok(Caller {
             user_id: identity.user_id,
             email: identity.email,
-            is_admin,
+            is_admin: is_admin || identity.dev_superuser,
         })
     }
 }

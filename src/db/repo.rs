@@ -193,40 +193,24 @@ impl Repository {
         Ok(count)
     }
 
-    pub async fn upsert_user(&self, id: &str) -> Result<User, sqlx::Error> {
-        let row = sqlx::query_as::<
-            _,
-            (
-                String,
-                bool,
-                chrono::DateTime<chrono::Utc>,
-                chrono::DateTime<chrono::Utc>,
-            ),
-        >(
-            r"
-            INSERT INTO users (id) VALUES ($1)
-            ON CONFLICT (id) DO UPDATE SET last_seen_at = NOW()
-            RETURNING id, is_admin, created_at, last_seen_at
-            ",
+    /// Whether caller is admin. Read alone nearly always: write waits for disk, and only order of `list_admins` needs it.
+    pub async fn seen(&self, id: &str) -> Result<bool, sqlx::Error> {
+        let known = sqlx::query_scalar(
+            "SELECT is_admin FROM users WHERE id = $1 AND last_seen_at > now() - interval '1 hour'",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(is_admin) = known {
+            return Ok(is_admin);
+        }
+        sqlx::query_scalar(
+            "INSERT INTO users (id) VALUES ($1)
+             ON CONFLICT (id) DO UPDATE SET last_seen_at = now() RETURNING is_admin",
         )
         .bind(id)
         .fetch_one(&self.pool)
-        .await?;
-
-        Ok(User {
-            id: row.0,
-            is_admin: row.1,
-            created_at: row.2,
-            last_seen_at: row.3,
-        })
-    }
-
-    pub async fn is_admin(&self, id: &str) -> Result<bool, sqlx::Error> {
-        let row = sqlx::query_as::<_, (bool,)>("SELECT is_admin FROM users WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.is_some_and(|(is_admin,)| is_admin))
+        .await
     }
 
     pub async fn set_admin(&self, id: &str, is_admin: bool) -> Result<(), sqlx::Error> {

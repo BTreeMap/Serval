@@ -1151,6 +1151,26 @@ async fn ownership_forbids_cross_user_access() {
     );
 }
 
+/// Write on every request would make each wait for disk.
+#[tokio::test]
+async fn a_caller_is_written_down_once_an_hour() {
+    let h = Harness::start().await;
+    let last_seen = async || -> chrono::DateTime<chrono::Utc> {
+        h.list(&[]).await;
+        sqlx::query_scalar("SELECT last_seen_at FROM users")
+            .fetch_one(&h.pool)
+            .await
+            .unwrap()
+    };
+    let first = last_seen().await;
+    assert_eq!(last_seen().await, first);
+    sqlx::query("UPDATE users SET last_seen_at = last_seen_at - interval '61 minutes'")
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    assert!(last_seen().await > first);
+}
+
 #[tokio::test]
 async fn admin_role_grants_cross_user_access() {
     let h = OAuthHarness::start().await;
