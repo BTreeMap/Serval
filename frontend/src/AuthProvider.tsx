@@ -84,7 +84,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             return;
         }
         if (!oauthConfig) {
-            throw new Error("This server has no OAuth settings. Ask the person who runs it to add them.");
+            throw new Error("OAuth is not configured");
         }
         await beginAuthorizationFlow(oauthConfig);
     }, [mode, oauthConfig]);
@@ -92,7 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const completeOAuthLogin = useCallback(
         async (code: string, state: string) => {
             if (!oauthConfig) {
-                throw new Error("This server has no OAuth settings. Ask the person who runs it to add them.");
+                throw new Error("OAuth is not configured");
             }
             const tokenResponse = await completeAuthorizationFlow({
                 code,

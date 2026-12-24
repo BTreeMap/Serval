@@ -267,9 +267,7 @@ pub async fn create_snippet(
 
     if !inserted {
         // Random ids collided. Client can retry.
-        return Err(ApiError::Conflict(
-            "Serval could not create the link. Try again.".to_owned(),
-        ));
+        return Err(ApiError::Conflict("Could not create.".to_owned()));
     }
 
     state.cache.invalidate(&id).await;
@@ -541,7 +539,7 @@ pub async fn restore_snippet(
     .await?;
     if !restored {
         return Err(ApiError::BadRequest(
-            "This version belongs to another snippet. Reload the page and try again.".to_owned(),
+            "This version is of another snippet.".to_owned(),
         ));
     }
 
@@ -574,7 +572,7 @@ fn fits(text: &str, what: &str, most: usize) -> Result<(), ApiError> {
         return Ok(());
     }
     Err(ApiError::BadRequest(format!(
-        "The {what} is longer than {most} bytes. Shorten it."
+        "The {what} is too long. The limit is {most} bytes."
     )))
 }
 
@@ -601,9 +599,7 @@ fn normalize_content_type(requested: Option<String>) -> Result<String, ApiError>
 
     fits(&value, "content type", MAX_LINE)?;
     if HeaderValue::from_str(&value).is_err() {
-        return Err(ApiError::BadRequest(
-            "Enter a content type, like text/plain.".to_owned(),
-        ));
+        return Err(ApiError::BadRequest("Not a content type.".to_owned()));
     }
     Ok(value)
 }

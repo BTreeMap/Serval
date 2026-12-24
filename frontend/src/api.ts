@@ -168,7 +168,7 @@ async function extractError(response: Response): Promise<string> {
     } catch {
         // Not JSON: proxy answered, not Serval.
     }
-    return `Serval answered with an error (HTTP ${response.status}). Try again.`;
+    return response.status < 500 ? "Request failed" : "No response";
 }
 
 function queryOf(params: ListParams): string {

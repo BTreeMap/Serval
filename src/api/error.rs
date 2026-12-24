@@ -7,17 +7,17 @@ use serde::Serialize;
 pub enum ApiError {
     #[error("{0}")]
     BadRequest(String),
-    #[error("Your sign-in has ended. Sign in again.")]
+    #[error("Your session has ended.")]
     Unauthorized,
-    #[error("Only an admin or the user who created this snippet can open or change it here.")]
+    #[error("This snippet belongs to another user.")]
     Forbidden,
-    #[error("Serval has no snippet with this link.")]
+    #[error("This snippet does not exist.")]
     NotFound,
     #[error("{0}")]
     Conflict(String),
-    #[error("This is more than Serval takes at once: 16 MiB.")]
+    #[error("This request is too large. The limit is 16 MiB.")]
     TooLarge,
-    #[error("Serval could not finish this. Try again.")]
+    #[error("Request failed.")]
     Internal(#[from] anyhow::Error),
 }
 
@@ -40,9 +40,7 @@ impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
         // PostgreSQL text cannot hold NUL. It looks anyway: own scan would cost every new snippet.
         if err.as_database_error().and_then(|e| e.code()).as_deref() == Some("22021") {
-            return ApiError::BadRequest(
-                "This text contains a NUL character. Remove it.".to_owned(),
-            );
+            return ApiError::BadRequest("Contains a NUL character.".to_owned());
         }
         ApiError::Internal(anyhow::Error::new(err))
     }

@@ -1,21 +1,24 @@
 import { useMemo } from "react";
 import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { ExternalLink, Link as LinkIcon, Pencil } from "lucide-react";
-import { get, type Answer } from "#kit/answers.ts";
+import { Empty } from "#kit/Animal.tsx";
+import type { Answer } from "#kit/answers.ts";
 import { Button } from "#kit/Button.tsx";
 import { CopyButton, CopyItem } from "#kit/Copy.tsx";
+import { InPlace } from "#kit/InPlace.tsx";
 import { Menu, MenuItem } from "#kit/Menu.tsx";
-import { Note } from "#kit/Note.tsx";
+import { Unread } from "#kit/Unread.tsx";
 import { Unroll } from "#kit/Unroll.tsx";
 import { useAnswer, useStart } from "#kit/useAnswer.ts";
 import { UserItems } from "#kit/Whose.tsx";
 import { api, deliveryUrl, type SnippetResponse, type SnippetSummary } from "./api";
 import { useStranger } from "./auth-context";
 import { Composer } from "./Composer";
+import { serval } from "./face";
 import { changesFrom, type Draft } from "./lib/draft";
 import { NO_FILTERS, writeFilters } from "./lib/filters";
 import { Page } from "./Page";
-import { reread, snippet, type OpenSnippet } from "./sources";
+import { MISSING, reread, snippet, textOf, type OpenSnippet } from "./sources";
 import { SnippetTile } from "./SnippetTile";
 import { titleOf } from "./title";
 import { Versions } from "./Versions";
@@ -31,17 +34,26 @@ export function Snippet() {
     const editing = useMatch("/s/:id/edit") !== null;
     const from = useLocation().state as SnippetState | null;
     const answer = useAnswer(snippet(id));
-    return editing ? <Editing key={id} id={id} from={from} answer={answer} /> : <Reading key={id} from={from} answer={answer} />;
+    if (answer.value === null) {
+        return (
+            <Page back={`/${from?.list ?? ""}`}>
+                <Empty face={serval}>{MISSING}</Empty>
+            </Page>
+        );
+    }
+    return editing ? <Editing key={id} id={id} from={from} answer={answer as Answer<OpenSnippet>} /> : <Reading key={id} from={from} answer={answer as Answer<OpenSnippet>} />;
 }
 
-function Reading({ from, answer: { value: open, error } }: { from: SnippetState | null; answer: Answer<OpenSnippet> }) {
+function Reading({ from, answer }: { from: SnippetState | null; answer: Answer<OpenSnippet> }) {
+    const { value: open } = answer;
     // Pressed row is enough for head, before first answer.
     const known = open?.detail ?? from?.snippet;
     return (
         <Page back={`/${from?.list ?? ""}`}>
-            {known && <Head snippet={known} from={from} text={open?.text} />}
-            {error && <Note>{error}</Note>}
-            {(open || !error) && (
+            {known && <Head snippet={known} from={from} text={open?.text} error={open && answer.error} />}
+            {answer.tag === "failed" ? (
+                <Lost answer={answer} />
+            ) : (
                 <Unroll ready={open !== undefined} paper={known !== undefined}>
                     <pre className="paper mono">{open?.text}</pre>
                 </Unroll>
@@ -50,6 +62,12 @@ function Reading({ from, answer: { value: open, error } }: { from: SnippetState 
         </Page>
     );
 }
+
+const Lost = ({ answer }: { answer: { error: string; busy: boolean } }) => (
+    <Unread face={serval} busy={answer.busy}>
+        {answer.error}
+    </Unread>
+);
 
 // Fresh answer only: saving over old text could undo someone's work.
 function Editing({ id, from, answer }: { id: string; from: SnippetState | null; answer: Answer<OpenSnippet> }) {
@@ -70,8 +88,9 @@ function Editing({ id, from, answer }: { id: string; from: SnippetState | null; 
     };
     return (
         <Page back={`/s/${id}`} state={from}>
-            {!start && answer.error && <Note>{answer.error}</Note>}
-            {(start || !answer.error) && (
+            {!start && answer.tag === "failed" ? (
+                <Lost answer={answer} />
+            ) : (
                 <Unroll ready={start !== undefined} paper>
                     {start && <Composer start={start} action="Save" onSave={save} onCancel={show} />}
                 </Unroll>
@@ -80,7 +99,7 @@ function Editing({ id, from, answer }: { id: string; from: SnippetState | null; 
     );
 }
 
-function Head({ snippet: known, from, text }: { snippet: SnippetResponse; from: SnippetState | null; text: string | undefined }) {
+function Head({ snippet: known, from, text, error }: { snippet: SnippetResponse; from: SnippetState | null; text: string | undefined; error: string | undefined }) {
     const { id } = known;
     const navigate = useNavigate();
     const url = deliveryUrl(id);
@@ -90,7 +109,7 @@ function Head({ snippet: known, from, text }: { snippet: SnippetResponse; from: 
                 <SnippetTile snippet={known} large />
                 <div className="grow">
                     <h1 className="cut">{titleOf(known)}</h1>
-                    {known.description && <p className="soft">{known.description}</p>}
+                    <InPlace error={error}>{known.description && <span className="soft">{known.description}</span>}</InPlace>
                 </div>
             </div>
             <div className="line">
@@ -102,7 +121,7 @@ function Head({ snippet: known, from, text }: { snippet: SnippetResponse; from: 
                 </Button>
                 <Menu ring>
                     <OwnerItems snippet={known} />
-                    <CopyItem text={text ?? (() => get(snippet(id)).then((open) => open.text))}>Copy text</CopyItem>
+                    <CopyItem text={text ?? (() => textOf(id))}>Copy text</CopyItem>
                     <MenuItem icon={ExternalLink} href={url}>
                         Open
                     </MenuItem>

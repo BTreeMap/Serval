@@ -1,42 +1,43 @@
 import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Button } from "#kit/Button.tsx";
 import { Choice } from "#kit/Choice.tsx";
+import { InPlace } from "#kit/InPlace.tsx";
+import { Invalid } from "#kit/invalid.ts";
 import { Note } from "#kit/Note.tsx";
 import { SIZE, tooLong } from "#kit/sizes.ts";
+import { useAction } from "#kit/useAction.ts";
 import type { Draft } from "./lib/draft";
 import { messageOf } from "./lib/errors";
 import { formatCount, formatLargeSize } from "./lib/format";
 import { CONTENT_TYPES, nameOf, PLAIN_TEXT } from "./lib/kinds";
 import { templateCost } from "./lib/template-cost";
 
-type Saving = { readonly tag: "idle" } | { readonly tag: "saving" } | { readonly tag: "failed"; readonly message: string };
-
 export function Composer({ start, action, onSave, onCancel }: { start: Draft; action: string; onSave: (draft: Draft) => Promise<void>; onCancel?: () => void }) {
     const [draft, setDraft] = useState(start);
-    const [saving, setSaving] = useState<Saving>({ tag: "idle" });
+    const { busy, error, errorAt, run, clear } = useAction(messageOf);
     const cost = useMemo(() => templateCost(draft.content), [draft.content]);
     const advice = useId();
     const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
-    const busy = saving.tag === "saving";
     const text = useRef<HTMLTextAreaElement>(null);
 
-    const save = async (e: FormEvent) => {
+    const save = (e: FormEvent) => {
         e.preventDefault();
         if (busy) return;
         if (!draft.content) return text.current?.focus();
         const next = { ...draft, title: draft.title.trim(), description: draft.description.trim(), contentType: draft.contentType.trim() || PLAIN_TEXT };
-        const message =
-            tooLong("The title", next.title, SIZE.line) ??
-            tooLong("The description", next.description, SIZE.note) ??
-            tooLong("The content type", next.contentType, SIZE.line) ??
-            tooLong("The text", next.content, SIZE.text);
-        if (message) return setSaving({ tag: "failed", message });
-        setSaving({ tag: "saving" });
-        try {
+        void run(async () => {
+            for (const [field, value, most] of [
+                ["title", next.title, SIZE.line],
+                ["description", next.description, SIZE.note],
+                ["type", next.contentType, SIZE.line],
+            ] as const) {
+                const problem = tooLong(value, most);
+                if (problem) throw new Invalid(field, problem);
+            }
+            const long = tooLong(next.content, SIZE.text);
+            if (long) throw new Error(`Text is ${long}`);
             await onSave(next);
-        } catch (error) {
-            setSaving({ tag: "failed", message: messageOf(error) });
-        }
+        });
     };
     const onKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.requestSubmit();
@@ -44,11 +45,15 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
 
     return (
         <section className="group">
-            <form className="paper composer" onSubmit={save} onKeyDown={onKeyDown}>
-                <input className="serif" aria-label="Title" placeholder="Title" value={draft.title} onChange={(e) => set({ title: e.target.value })} />
- {/* Appears with title: quick paste sees one field less. */}
+            <form className="paper composer" onSubmit={save} onChange={clear} onKeyDown={onKeyDown}>
+                <InPlace error={errorAt("title")}>
+                    <input className="serif" aria-label="Title" placeholder="Title" aria-invalid={Boolean(errorAt("title"))} value={draft.title} onChange={(e) => set({ title: e.target.value })} />
+                </InPlace>
+                {/* Appears with title: quick paste sees one field less. */}
                 {(draft.title || draft.description) && (
-                    <input className="soft" aria-label="Description" placeholder="Description" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
+                    <InPlace error={errorAt("description")}>
+                        <input className="soft" aria-label="Description" placeholder="Description" aria-invalid={Boolean(errorAt("description"))} value={draft.description} onChange={(e) => set({ description: e.target.value })} />
+                    </InPlace>
                 )}
                 <textarea
                     ref={text}
@@ -56,24 +61,26 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
                     aria-label="Text"
                     placeholder="Paste or write"
                     aria-describedby={cost ? advice : undefined}
+                    aria-invalid={Boolean(error)}
                     spellCheck={false}
                     value={draft.content}
                     onChange={(e) => set({ content: e.target.value })}
                 />
                 <div className="line">
-                    <span className="grow">
-                        <ContentType value={draft.contentType} onChange={(contentType) => set({ contentType })} />
-                    </span>
+                    <div className="grow">
+                        <InPlace error={errorAt("type") ?? error}>
+                            <ContentType value={draft.contentType} onChange={(contentType) => set({ contentType })} />
+                        </InPlace>
+                    </div>
                     {onCancel && <Button onClick={onCancel}>Cancel</Button>}
                     <Button type="submit" kind="main" busy={busy}>
                         {action}
                     </Button>
                 </div>
             </form>
-            {saving.tag === "failed" && <Note>{saving.message}</Note>}
             {cost && (
                 <Note tone="warn" id={advice}>
-                    {`{{${cost.key}}}`} appears {formatCount(cost.count)} times. A link that fills it with 16 KB gets {formatLargeSize(cost.largestResponse)} back.
+                    {`{{${cost.key}}}`} appears {formatCount(cost.count)} times. A 16 KB value makes the response {formatLargeSize(cost.largestResponse)}.
                 </Note>
             )}
         </section>
