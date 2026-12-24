@@ -2,6 +2,7 @@ import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } 
 import { Button } from "#kit/Button.tsx";
 import { Choice } from "#kit/Choice.tsx";
 import { Note } from "#kit/Note.tsx";
+import { SIZE, tooLong } from "#kit/sizes.ts";
 import type { Draft } from "./lib/draft";
 import { messageOf } from "./lib/errors";
 import { formatCount, formatLargeSize } from "./lib/format";
@@ -23,9 +24,16 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
         e.preventDefault();
         if (busy) return;
         if (!draft.content) return text.current?.focus();
+        const next = { ...draft, title: draft.title.trim(), description: draft.description.trim(), contentType: draft.contentType.trim() || PLAIN_TEXT };
+        const message =
+            tooLong("The title", next.title, SIZE.line) ??
+            tooLong("The description", next.description, SIZE.note) ??
+            tooLong("The content type", next.contentType, SIZE.line) ??
+            tooLong("The text", next.content, SIZE.text);
+        if (message) return setSaving({ tag: "failed", message });
         setSaving({ tag: "saving" });
         try {
-            await onSave({ ...draft, title: draft.title.trim(), description: draft.description.trim(), contentType: draft.contentType.trim() || PLAIN_TEXT });
+            await onSave(next);
         } catch (error) {
             setSaving({ tag: "failed", message: messageOf(error) });
         }
@@ -37,10 +45,10 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
     return (
         <section className="group">
             <form className="paper composer" onSubmit={save} onKeyDown={onKeyDown}>
-                <input className="serif" aria-label="Title" placeholder="Title" maxLength={255} value={draft.title} onChange={(e) => set({ title: e.target.value })} />
+                <input className="serif" aria-label="Title" placeholder="Title" value={draft.title} onChange={(e) => set({ title: e.target.value })} />
  {/* Appears with title: quick paste sees one field less. */}
                 {(draft.title || draft.description) && (
-                    <input className="soft" aria-label="Description" placeholder="Description" maxLength={4096} value={draft.description} onChange={(e) => set({ description: e.target.value })} />
+                    <input className="soft" aria-label="Description" placeholder="Description" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
                 )}
                 <textarea
                     ref={text}
@@ -79,7 +87,7 @@ function ContentType({ value, onChange }: { value: string; onChange: (type: stri
     if (typing) {
         return (
             <span className="chip">
-                <input aria-label="Content type" placeholder="text/x-rust" autoFocus autoCapitalize="none" spellCheck={false} maxLength={255} value={value} onChange={(e) => onChange(e.target.value)} onBlur={() => setTyping(false)} />
+                <input aria-label="Content type" placeholder="text/x-rust" autoFocus autoCapitalize="none" spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} onBlur={() => setTyping(false)} />
             </span>
         );
     }
