@@ -171,12 +171,15 @@ pub async fn auth_info(State(state): State<ControlState>) -> Json<AuthInfoRespon
     })
 }
 
-pub async fn me(caller: Caller) -> Json<MeResponse> {
-    Json(MeResponse {
+pub async fn me(
+    State(state): State<ControlState>,
+    caller: Caller,
+) -> Result<Json<MeResponse>, ApiError> {
+    Ok(Json(MeResponse {
+        is_admin: is_admin(&state, &caller).await?,
         user_id: caller.user_id,
         email: caller.email,
-        is_admin: caller.is_admin,
-    })
+    }))
 }
 
 pub async fn list_snippets(
@@ -292,7 +295,7 @@ pub async fn update_snippet(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     if req.content.is_none()
         && req.content_type.is_none()
@@ -368,7 +371,7 @@ pub async fn get_snippet(
         .ok_or(ApiError::NotFound)?;
     let meta = detail_page.meta;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     let (history, history_next_cursor) = build_history_page(
         detail_page.history,
@@ -405,7 +408,7 @@ pub async fn get_snippet_history(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     // Cursor carries total from first page, else version numbers shift when ledger grows.
     let (after, snapshot_total, loaded_count_before) = match cursor {
@@ -485,7 +488,7 @@ pub async fn get_version(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     let content = state
         .repo
@@ -515,7 +518,7 @@ pub async fn restore_snippet(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    authorize_write(&caller, meta.owner_id.as_deref())?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
 
     let restored = finish(async move {
         let restored = state
@@ -540,8 +543,17 @@ pub async fn restore_snippet(
     }))
 }
 
-fn authorize_write(caller: &Caller, owner_id: Option<&str>) -> Result<(), ApiError> {
-    if caller.is_admin || owner_id == Some(caller.user_id.as_str()) {
+async fn is_admin(state: &ControlState, caller: &Caller) -> Result<bool, ApiError> {
+    Ok(caller.superuser || state.repo.is_admin(&caller.user_id).await?)
+}
+
+/// Owner first: database is asked only about someone else's snippet.
+async fn authorize(
+    state: &ControlState,
+    caller: &Caller,
+    owner_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if owner_id == Some(&caller.user_id) || is_admin(state, caller).await? {
         Ok(())
     } else {
         Err(ApiError::Forbidden)
@@ -615,36 +627,6 @@ mod tests {
         assert!(matches!(
             normalize_content_type(Some("bad\nvalue".to_owned())),
             Err(ApiError::BadRequest(_))
-        ));
-    }
-
-    #[test]
-    fn authorize_allows_owner_and_admin() {
-        let owner = Caller {
-            user_id: "u1".to_owned(),
-            email: None,
-            is_admin: false,
-        };
-        assert!(authorize_write(&owner, Some("u1")).is_ok());
-
-        let admin = Caller {
-            user_id: "root".to_owned(),
-            email: None,
-            is_admin: true,
-        };
-        assert!(authorize_write(&admin, Some("someone-else")).is_ok());
-    }
-
-    #[test]
-    fn authorize_rejects_other_user() {
-        let other = Caller {
-            user_id: "u2".to_owned(),
-            email: None,
-            is_admin: false,
-        };
-        assert!(matches!(
-            authorize_write(&other, Some("u1")),
-            Err(ApiError::Forbidden)
         ));
     }
 

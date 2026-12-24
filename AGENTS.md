@@ -74,10 +74,10 @@ Ranked; earlier wins on conflict.
 
 ## 4. Authority lives in types
 
-- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, upserts user, reads admin role from `users.is_admin`. Identity = `sub` alone. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
-- Route read or write needs owner or admin (`authorize_write`). List returns caller's own routes only.
+- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, asks no database. Identity = `sub` alone. Users are not stored; table `admins` names admins, only CLI writes it. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. Admin never comes from token claim. `AUTH_MODE=none`: user `local-dev`, always admin.
+- Route read or write needs owner or admin (`authorize`): owner first, so `admins` is read only for someone else's snippet and `/api/me`. List returns caller's own routes only.
 - Version preview and restore accept hash only when it is in that route's ledger. No path reads arbitrary blocks.
-- `RouteId`, `ContentHash`, `PageLimit` (1..=50) validate in `parse` at boundary. `from_signed` only for signer output.
+- `RouteId`, `ContentHash` validate in `parse` at boundary; `PageLimit::of` brings any limit into 1..=50. `from_signed` only for signer output.
 - Malformed id: Control Plane `400`, Data Plane `404`.
 - Cursor = `base64url(json ‖ 16-byte MAC)`, tagged by kind (`snippets_v1`, `history_v1`). Position, not capability: query still runs under caller's ownership check. Keyset only, never `OFFSET`. History cursor carries `snapshot_total` and `loaded_count` so `version_number` stays stable while ledger grows.
 - `Repository` holds no key: caller computes ids with `IdSigner`.

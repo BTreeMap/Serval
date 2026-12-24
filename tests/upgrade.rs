@@ -57,6 +57,10 @@ async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets() {
         .execute(&older)
         .await
         .unwrap();
+    sqlx::raw_sql("INSERT INTO users VALUES ('ann', true)")
+        .execute(&older)
+        .await
+        .unwrap();
 
     let older = db::connect(&format!("{server}/postgres"), 2).await.unwrap();
     let new = db::connect(&format!("{server}/new"), 2).await.unwrap();
@@ -69,6 +73,8 @@ async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets() {
     assert_eq!(repository.history_count(&id).await.unwrap(), 2);
     let snippet = repository.fetch_route_meta(&id).await.unwrap().unwrap();
     assert_eq!(snippet.annotations.title.as_deref(), Some("Greeting"));
+
+    assert_eq!(repository.admins().await.unwrap(), ["ann"]);
 
     // Second start finds nothing to do.
     db::connect(&format!("{server}/postgres"), 2).await.unwrap();

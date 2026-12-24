@@ -1151,26 +1151,6 @@ async fn ownership_forbids_cross_user_access() {
     );
 }
 
-/// Write on every request would make each wait for disk.
-#[tokio::test]
-async fn a_caller_is_written_down_once_an_hour() {
-    let h = Harness::start().await;
-    let last_seen = async || -> chrono::DateTime<chrono::Utc> {
-        h.list(&[]).await;
-        sqlx::query_scalar("SELECT last_seen_at FROM users")
-            .fetch_one(&h.pool)
-            .await
-            .unwrap()
-    };
-    let first = last_seen().await;
-    assert_eq!(last_seen().await, first);
-    sqlx::query("UPDATE users SET last_seen_at = last_seen_at - interval '61 minutes'")
-        .execute(&h.pool)
-        .await
-        .unwrap();
-    assert!(last_seen().await > first);
-}
-
 #[tokio::test]
 async fn admin_role_grants_cross_user_access() {
     let h = OAuthHarness::start().await;
@@ -1192,7 +1172,7 @@ async fn admin_role_grants_cross_user_access() {
         "bob must be forbidden before promotion"
     );
 
-    h.repo.set_admin("bob", true).await.expect("grant admin");
+    h.repo.promote("bob").await.expect("grant admin");
 
     assert_eq!(
         h.status_as(
@@ -1215,6 +1195,20 @@ async fn admin_role_grants_cross_user_access() {
         .await,
         reqwest::StatusCode::OK,
         "an admin must be able to write another user's snippet"
+    );
+
+    assert_eq!(h.repo.admins().await.unwrap(), ["bob"]);
+    h.repo.demote("bob").await.expect("revoke admin");
+    assert_eq!(
+        h.status_as(
+            Some("bob"),
+            reqwest::Method::GET,
+            &format!("/api/snippets/{id}"),
+            None
+        )
+        .await,
+        reqwest::StatusCode::FORBIDDEN,
+        "bob must be forbidden again, with the token he has"
     );
 }
 
@@ -1860,6 +1854,9 @@ async fn email_is_shown_and_never_stored() {
     assert_eq!(get(named.clone()).await, expected);
     let unnamed = json!({ "user_id": "user-ann", "is_admin": false });
     assert_eq!(get(h.token("user-ann")).await, unnamed);
+    h.repo.promote("user-ann").await.unwrap();
+    let admin = json!({ "user_id": "user-ann", "is_admin": true });
+    assert_eq!(get(h.token("user-ann")).await, admin);
 
     let created = h
         .client
@@ -1871,7 +1868,7 @@ async fn email_is_shown_and_never_stored() {
         .expect("create");
     assert!(created.status().is_success());
 
-    for table in ["users", "routes", "content_blocks", "pointer_history"] {
+    for table in ["routes", "content_blocks", "pointer_history"] {
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT t::text FROM {table} t"
         )))

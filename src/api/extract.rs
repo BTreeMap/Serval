@@ -10,7 +10,8 @@ pub struct Caller {
     pub user_id: String,
     /// For display only: never identity, never stored.
     pub email: Option<String>,
-    pub is_admin: bool,
+    /// `AUTH_MODE=none`: admin without a row.
+    pub superuser: bool,
 }
 
 impl FromRequestParts<ControlState> for Caller {
@@ -31,12 +32,10 @@ impl FromRequestParts<ControlState> for Caller {
                 AuthError::InvalidToken(_) => ApiError::Unauthorized,
             })?;
 
-        let is_admin = state.repo.seen(&identity.user_id).await?;
-
         Ok(Caller {
             user_id: identity.user_id,
             email: identity.email,
-            is_admin: is_admin || identity.dev_superuser,
+            superuser: identity.dev_superuser,
         })
     }
 }

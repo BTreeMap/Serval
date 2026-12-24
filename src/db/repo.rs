@@ -4,7 +4,7 @@ use sqlx::PgPool;
 
 use super::models::{
     CacheMode, ContentHash, DeliveryRecord, HistoryEntry, RouteAnnotations, RouteDetailPage,
-    RouteId, RouteMeta, RouteSummary, User,
+    RouteId, RouteMeta, RouteSummary,
 };
 
 pub struct CreateRoute<'a> {
@@ -193,69 +193,33 @@ impl Repository {
         Ok(count)
     }
 
-    /// Whether caller is admin. Read alone nearly always: write waits for disk, and only order of `list_admins` needs it.
-    pub async fn seen(&self, id: &str) -> Result<bool, sqlx::Error> {
-        let known = sqlx::query_scalar(
-            "SELECT is_admin FROM users WHERE id = $1 AND last_seen_at > now() - interval '1 hour'",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some(is_admin) = known {
-            return Ok(is_admin);
-        }
-        sqlx::query_scalar(
-            "INSERT INTO users (id) VALUES ($1)
-             ON CONFLICT (id) DO UPDATE SET last_seen_at = now() RETURNING is_admin",
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
+    pub async fn is_admin(&self, id: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM admins WHERE id = $1)")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
     }
 
-    pub async fn set_admin(&self, id: &str, is_admin: bool) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r"
-            INSERT INTO users (id, is_admin) VALUES ($1, $2)
-            ON CONFLICT (id) DO UPDATE SET is_admin = EXCLUDED.is_admin
-            ",
-        )
-        .bind(id)
-        .bind(is_admin)
-        .execute(&self.pool)
-        .await?;
+    pub async fn promote(&self, id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO admins VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
-    pub async fn list_admins(&self) -> Result<Vec<User>, sqlx::Error> {
-        let rows = sqlx::query_as::<
-            _,
-            (
-                String,
-                bool,
-                chrono::DateTime<chrono::Utc>,
-                chrono::DateTime<chrono::Utc>,
-            ),
-        >(
-            r"
-            SELECT id, TRUE AS is_admin, created_at, last_seen_at
-            FROM users
-            WHERE is_admin = TRUE
-            ORDER BY last_seen_at DESC
-            ",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+    pub async fn demote(&self, id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM admins WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 
-        Ok(rows
-            .into_iter()
-            .map(|(id, is_admin, created_at, last_seen_at)| User {
-                id,
-                is_admin,
-                created_at,
-                last_seen_at,
-            })
-            .collect())
+    pub async fn admins(&self) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT id FROM admins ORDER BY id")
+            .fetch_all(&self.pool)
+            .await
     }
 
     pub async fn fetch_route_meta(&self, id: &RouteId) -> Result<Option<RouteMeta>, sqlx::Error> {
