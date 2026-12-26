@@ -115,7 +115,7 @@ Here:
 - Bound first: name least work answer needs (its system calls, its one query, O of what changed), keep path there. Judge against that floor, not last release: creep hides in small steps.
 - "No slower" = by construction (new path does subset of old system calls, database round trips, allocations, locks, shared writes) or by measurement: both builds, one machine, ABBA order, server CPU per request. Requests per second depend on client and neighbors. Commit body says which.
 - What depends on stored value alone = computed once, at write or load.
-- Allocator = mimalloc on every target: musl's malloc takes one lock for all threads. Microsoft's own bindings (`contrib/rust` in its repo; crates.io `mimalloc` is third party, lags), git dependency on release tag, default build, no `secure`.
+- Allocator = Microsoft's `mimalloc` crate on every target: musl's malloc takes one lock for all threads. Default features: `secure` slows it to catch heap bugs that safe Rust already prevents. New version = benchmark before merge.
 
 Here:
 - Floor = bare `epoll` loop that answers each read with same bytes (one `recv`, one `writev`, no other work). `cargo bench` runs it beside Data Plane for every scenario: worker CPU per request, best of interleaved rounds. Judge change by `over` and `ratio` columns. Kernel column = TCP stack, and on loopback over half of it is delivering response to client's socket. Reference, musl on shared 2.3 GHz Xeon, ratio to floor: forged id, `304`, 20 KiB static 1.05 to 1.3; 20 KiB with 8 placeholders 1.5.
