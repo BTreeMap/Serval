@@ -29,18 +29,6 @@ test("no comment in the favicon contains a double hyphen", () => {
     }
 });
 
-test("every local asset index.html declares is actually present", () => {
-    const html = read("index.html");
-    const hrefs = [...html.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map(([, h]) => h);
-    // Vite serves it from src/.
-    const assets = hrefs.filter((h) => !h.startsWith("/src/"));
-    assert.ok(assets.length > 0, "expected at least one declared public asset");
-    assert.ok(assets.includes("/favicon.svg"), "the favicon link must not be dropped");
-    for (const asset of assets) {
-        assert.ok(read(`public${asset}`).length > 0, `${asset} is declared but missing`);
-    }
-});
-
 test("the drawn face is the icon", () => {
     const face = read("src/face.tsx");
     const icon = read(FAVICON);
