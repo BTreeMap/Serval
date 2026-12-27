@@ -1,24 +1,31 @@
 import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ExternalLink, Link as LinkIcon, Pencil, Search } from "lucide-react";
-import { Empty } from "#kit/Animal.tsx";
-import { ahead, changed } from "#kit/answers.ts";
-import { IconButton } from "#kit/Button.tsx";
-import { CopyButton, CopyIcon, CopyItem } from "#kit/Copy.tsx";
-import { InPlace } from "#kit/InPlace.tsx";
-import { Made } from "#kit/Made.tsx";
-import { Menu, MenuItem } from "#kit/Menu.tsx";
-import { More } from "#kit/More.tsx";
-import { SearchField } from "#kit/SearchField.tsx";
-import { Unread } from "#kit/Unread.tsx";
-import { Unroll } from "#kit/Unroll.tsx";
-import { readAhead, useAnswer, useKept } from "#kit/useAnswer.ts";
-import { Whose } from "#kit/Whose.tsx";
-import { day } from "#kit/words.ts";
+import {
+    answers,
+    CopyButton,
+    CopyIconButton,
+    CopyMenuItem,
+    day,
+    Empty,
+    IconButton,
+    InPlace,
+    Made,
+    Menu,
+    MenuItem,
+    More,
+    SearchField,
+    speculate,
+    Unread,
+    Unroll,
+    useAnswer,
+    useKept,
+    Whose,
+} from "noiseless";
 import { api, deliveryUrl, type SnippetResponse, type SnippetSummary } from "./api";
 import { useAuth } from "./auth-context";
 import { Composer } from "./Composer";
-import { serval } from "./face";
+import { serval } from "./emblem";
 import { EMPTY } from "./lib/draft";
 import { isFiltered, readFilters, writeFilters, type Filters } from "./lib/filters";
 import { Page } from "./Page";
@@ -33,7 +40,7 @@ export function Home() {
     return (
         <Page>
             {made ? (
-                <Made tile={<SnippetTile snippet={made} large />} name={titleOf(made)} sub={deliveryUrl(made.id)} again="New snippet" onAgain={() => setMade(null)}>
+                <Made mark={<SnippetTile snippet={made} large />} name={titleOf(made)} sub={deliveryUrl(made.id)} again="New snippet" onAgain={() => setMade(null)}>
                     <CopyButton text={deliveryUrl(made.id)} icon={LinkIcon} autoFocus>
                         Copy link
                     </CopyButton>
@@ -44,7 +51,7 @@ export function Home() {
                     action="Create"
                     onSave={async ({ title, description, content, contentType }) => {
                         setMade(await api.createSnippet({ content, content_type: contentType, title, description }));
-                        changed("snippets");
+                        answers.changed("snippets");
                     }}
                 />
             )}
@@ -87,12 +94,12 @@ function Snippets() {
             </div>
             {searchOpen && <SearchField q={filters.q} onSearch={(q) => filter({ ...filters, q })} onClose={toggleSearch} />}
             {answer.tag === "failed" ? (
-                <Unread face={serval} busy={answer.busy}>
+                <Unread emblem={serval} busy={answer.busy}>
                     {answer.error}
                 </Unread>
             ) : (
                 <Unroll ready={list !== undefined}>
-                    {list?.items.length === 0 && <Empty face={serval}>{isFiltered(filters) ? "Nothing found" : "No snippets yet"}</Empty>}
+                    {list?.items.length === 0 && <Empty emblem={serval}>{isFiltered(filters) ? "Nothing found" : "No snippets yet"}</Empty>}
                     <ul className="list" aria-busy={isAsking}>
                         {list?.items.map((s) => (
                             <Row key={s.id} snippet={s} list={address} />
@@ -113,15 +120,15 @@ function Row({ snippet, list }: { snippet: SnippetSummary; list: string }) {
     return (
         <li className="row">
             <SnippetTile snippet={snippet} />
-            <Link {...readAhead(() => [source(id)])} to={`/s/${id}`} state={state} className="what">
+            <Link {...speculate(() => [source(id)])} to={`/s/${id}`} state={state} className="what">
                 <span className="cut">{titleOf(snippet)}</span>
                 <span className="soft small cut">{day(Date.parse(snippet.updated_at))}</span>
             </Link>
             <span className="ends">
-                <CopyIcon text={url} label="Copy link" />
-                <Menu onOpen={() => ahead(source(id))}>
+                <CopyIconButton text={url} label="Copy link" />
+                <Menu onOpen={() => answers.ahead(source(id))}>
                     <OwnerItems snippet={snippet} />
-                    <CopyItem text={() => textOf(id)}>Copy text</CopyItem>
+                    <CopyMenuItem text={() => textOf(id)}>Copy text</CopyMenuItem>
                     <MenuItem icon={ExternalLink} href={url}>
                         Open
                     </MenuItem>

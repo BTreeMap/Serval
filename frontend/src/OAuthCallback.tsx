@@ -1,10 +1,8 @@
 import { useEffect, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { Button } from "#kit/Button.tsx";
-import { Gate } from "#kit/Gate.tsx";
-import { Note } from "#kit/Note.tsx";
+import { Button, Gate, Note } from "noiseless";
 import { useAuth } from "./auth-context";
-import { serval } from "./face";
+import { serval } from "./emblem";
 
 // Waits for first probe: trade needs OAuth settings it fetches.
 export function OAuthCallback() {
@@ -37,7 +35,7 @@ export function OAuthCallback() {
 
     const error = refused ?? failed;
     return (
-        <Gate face={serval}>
+        <Gate emblem={serval}>
             <Button kind="main" busy={!error} onClick={() => navigate("/", { replace: true })}>
                 {error ? "Try again" : "Signing in"}
             </Button>

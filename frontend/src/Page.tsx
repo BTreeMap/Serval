@@ -1,15 +1,11 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ChevronLeft, Copy, LogOut } from "lucide-react";
-import { CopyItem } from "#kit/Copy.tsx";
-import { Menu, MenuItem } from "#kit/Menu.tsx";
-import { Avatar } from "#kit/Tile.tsx";
-import { readAhead } from "#kit/useAnswer.ts";
-import { shortId } from "#kit/words.ts";
+import { Avatar, CopyMenuItem, Menu, MenuItem, shortId, speculate } from "noiseless";
 import { useAuth } from "./auth-context";
 import { sourcesOf } from "./sources";
 
-const read = (to: string) => readAhead(() => sourcesOf(new URL(to, window.location.origin)));
+const read = (to: string) => speculate(() => sourcesOf(new URL(to, window.location.origin)));
 
 // `state`: router state for page that Back leads to.
 export function Page({ back, state, children }: { back?: string; state?: unknown; children: ReactNode }) {
@@ -48,9 +44,9 @@ function Account() {
                 </div>
             }
         >
-            <CopyItem text={me.user_id} icon={Copy}>
+            <CopyMenuItem text={me.user_id} icon={Copy}>
                 Copy user ID
-            </CopyItem>
+            </CopyMenuItem>
             {mode === "oauth" && (
                 <MenuItem icon={LogOut} onSelect={signOut}>
                     Sign out

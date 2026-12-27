@@ -1,5 +1,5 @@
 import { Braces, CodeXml, FileText, Hash, Image, Palette, Rss, Settings2, SquareCode, Table2, Terminal, type LucideIcon } from "lucide-react";
-import { Tile } from "#kit/Tile.tsx";
+import { Tile } from "noiseless";
 import type { SnippetResponse } from "./api";
 import { useStranger } from "./auth-context";
 import { kindOf, type Kind } from "./lib/kinds";

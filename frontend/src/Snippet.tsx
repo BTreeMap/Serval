@@ -1,20 +1,11 @@
 import { useMemo } from "react";
 import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { ExternalLink, Link as LinkIcon, Pencil } from "lucide-react";
-import { Empty } from "#kit/Animal.tsx";
-import type { Answer } from "#kit/answers.ts";
-import { Button } from "#kit/Button.tsx";
-import { CopyButton, CopyItem } from "#kit/Copy.tsx";
-import { InPlace } from "#kit/InPlace.tsx";
-import { Menu, MenuItem } from "#kit/Menu.tsx";
-import { Unread } from "#kit/Unread.tsx";
-import { Unroll } from "#kit/Unroll.tsx";
-import { useAnswer, useStart } from "#kit/useAnswer.ts";
-import { UserItems } from "#kit/Whose.tsx";
+import { Button, CopyButton, CopyMenuItem, Empty, InPlace, Menu, MenuItem, Unread, Unroll, useAnswer, UserMenuItems, useStart, type Answer } from "noiseless";
 import { api, deliveryUrl, type SnippetResponse, type SnippetSummary } from "./api";
 import { useStranger } from "./auth-context";
 import { Composer } from "./Composer";
-import { serval } from "./face";
+import { serval } from "./emblem";
 import { changesFrom, type Draft } from "./lib/draft";
 import { NO_FILTERS, writeFilters } from "./lib/filters";
 import { Page } from "./Page";
@@ -37,7 +28,7 @@ export function Snippet() {
     if (answer.value === null) {
         return (
             <Page back={`/${from?.list ?? ""}`}>
-                <Empty face={serval}>{MISSING}</Empty>
+                <Empty emblem={serval}>{MISSING}</Empty>
             </Page>
         );
     }
@@ -64,7 +55,7 @@ function Reading({ from, answer }: { from: SnippetState | null; answer: Answer<O
 }
 
 const Lost = ({ answer }: { answer: { error: string; busy: boolean } }) => (
-    <Unread face={serval} busy={answer.busy}>
+    <Unread emblem={serval} busy={answer.busy}>
         {answer.error}
     </Unread>
 );
@@ -121,7 +112,7 @@ function Head({ snippet: known, from, text, error }: { snippet: SnippetResponse;
                 </Button>
                 <Menu ring>
                     <OwnerItems snippet={known} />
-                    <CopyItem text={text ?? (() => textOf(id))}>Copy text</CopyItem>
+                    <CopyMenuItem text={text ?? (() => textOf(id))}>Copy text</CopyMenuItem>
                     <MenuItem icon={ExternalLink} href={url}>
                         Open
                     </MenuItem>
@@ -134,5 +125,5 @@ function Head({ snippet: known, from, text, error }: { snippet: SnippetResponse;
 export function OwnerItems({ snippet }: { snippet: SnippetResponse }) {
     const stranger = useStranger(snippet);
     const navigate = useNavigate();
-    return stranger && <UserItems id={stranger} onAll={() => navigate(`/?${writeFilters({ ...NO_FILTERS, by: stranger })}`)} />;
+    return stranger && <UserMenuItems id={stranger} onAll={() => navigate(`/?${writeFilters({ ...NO_FILTERS, by: stranger })}`)} />;
 }

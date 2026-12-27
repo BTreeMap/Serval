@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { forgetAll } from "#kit/answers.ts";
+import { answers } from "noiseless";
 import { api, setAuthToken, setDataPlaneUrl } from "./api";
 import { AuthContext, type AuthState, type Session } from "./auth-context";
 import { beginAuthorizationFlow, completeAuthorizationFlow, selectBearerToken } from "./oidc";
@@ -107,7 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const signOut = useCallback(() => {
         localStorage.removeItem(TOKEN_KEY);
         setAuthToken(null);
-        forgetAll();
+        answers.forget();
         setSettled((prev) =>
             prev === null ? prev : { ...prev, session: { ...prev.session, me: null } },
         );
