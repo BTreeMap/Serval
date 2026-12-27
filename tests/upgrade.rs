@@ -2,12 +2,8 @@
 #![cfg(feature = "integration")]
 
 use serval::db::{self, Repository, RouteFilter, models::RouteId};
-use sqlx::PgPool;
-use testcontainers::ImageExt;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+use sqlx::{ConnectOptions, PgPool};
 
-const POSTGRES_TAG: &str = "16-alpine";
 const SNIPPET: &str = "T6U-cHwE6cpUBNAKs95CoxWxn2tYmxOWScwgm12EuqjDrtsNLvymIV9WkHeaYtdP";
 
 /// Dropped columns too.
@@ -35,37 +31,22 @@ async fn schema(db: &PgPool) -> Vec<String> {
     .unwrap()
 }
 
-#[tokio::test]
-async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets() {
-    let postgres = Postgres::default()
-        .with_tag(POSTGRES_TAG)
-        .start()
-        .await
-        .expect("failed to start postgres container");
-    let host = postgres.get_host().await.unwrap();
-    let port = postgres.get_host_port_ipv4(5432).await.unwrap();
-    let server = format!("postgres://postgres:postgres@{host}:{port}");
-
-    let older = PgPool::connect(&format!("{server}/postgres"))
-        .await
-        .unwrap();
-    sqlx::raw_sql("CREATE DATABASE new")
-        .execute(&older)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("upgrade/0.0.3.sql"))
-        .execute(&older)
-        .await
-        .unwrap();
-    sqlx::raw_sql("INSERT INTO users VALUES ('ann', true)")
-        .execute(&older)
-        .await
-        .unwrap();
-
-    let older = db::connect(&format!("{server}/postgres"), 2).await.unwrap();
-    let new = db::connect(&format!("{server}/new"), 2).await.unwrap();
+#[sqlx::test(migrations = false)]
+async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets(older: PgPool) {
+    let url = older.connect_options().to_url_lossy();
+    let new = db::connect(url.as_str(), 2).await.unwrap();
     let expected = schema(&new).await;
     assert!(expected.len() > 20);
+    new.close().await;
+
+    for sql in [
+        "DROP SCHEMA public CASCADE; CREATE SCHEMA public",
+        include_str!("upgrade/0.0.3.sql"),
+        "INSERT INTO users VALUES ('ann', true)",
+    ] {
+        sqlx::raw_sql(sql).execute(&older).await.unwrap();
+    }
+    let older = db::connect(url.as_str(), 2).await.unwrap();
     assert_eq!(schema(&older).await, expected);
 
     let id = RouteId::from_signed(SNIPPET.to_owned());
@@ -82,5 +63,5 @@ async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets() {
     assert_eq!(repository.admins().await.unwrap(), ["ann"]);
 
     // Second start finds nothing to do.
-    db::connect(&format!("{server}/postgres"), 2).await.unwrap();
+    db::connect(url.as_str(), 2).await.unwrap();
 }

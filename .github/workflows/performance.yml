@@ -1,4 +1,4 @@
-name: Performance Harness
+name: Performance
 
 on:
   workflow_dispatch:
@@ -11,51 +11,52 @@ on:
       - "tests/**"
       - "Cargo.toml"
       - "Cargo.lock"
-      - ".github/workflows/performance-harness.yml"
+      - ".github/workflows/performance.yml"
 
 concurrency:
-  group: performance-harness-${{ github.ref }}
+  group: performance-${{ github.ref }}
   cancel-in-progress: true
 
 permissions: {}
-
-env:
-  CARGO_TERM_COLOR: always
+cache-mode: write
 
 jobs:
-  performance:
-    name: Extreme-load performance harness
-    runs-on: ubuntu-latest
+  load:
+    name: Load test
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
-    # What image ships.
-    env:
-      CARGO_TARGET_DIR: target/ci-release
-      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
     permissions:
       contents: read
-
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: serval
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 1s --health-retries 30
+        # Its disk is not what gets measured.
+        command: -c fsync=off
+    # Same target as image.
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+      DATABASE_URL: postgres://postgres:serval@localhost:5432/postgres
+      SERVAL_SKIP_FRONTEND_BUILD: "1"
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out repository
+        uses: actions/checkout@v7
 
-      - name: Install Rust toolchain and musl
+      - name: Set up Rust
+        uses: BTreeMap/actions/setup-rust@main
+        with:
+          cache: load-test
+
+      - name: Install musl
         run: |
-          rustup show
           rustup target add "$CARGO_BUILD_TARGET"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
 
-      # Only main saves cache.
-      - name: Cache Rust release dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v1-serval-rust
-          shared-key: ci-release-x86_64-unknown-linux-musl
-          workspaces: . -> target/ci-release
-          cache-bin: false
-          cache-workspace-crates: false
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
-      - name: Tune kernel for high-concurrency sockets
+      - name: Tune kernel for many connections
         run: |
           # 25,000 clients: one descriptor each. ulimit cannot raise hard limit here.
           sudo prlimit --pid $$ --nofile=1048576:1048576
@@ -97,10 +98,9 @@ jobs:
           # Fail in 15 s, not 127 s.
           sudo sysctl -w net.ipv4.tcp_syn_retries=3
 
-      - name: Run performance harness
-        run: cargo test --release --features integration --test performance_harness -- --ignored --nocapture
+      - name: Run load test
+        run: cargo test --release --locked --features integration --test performance_harness -- --ignored --nocapture
         env:
-          SERVAL_SKIP_FRONTEND_BUILD: "1"
           PERF_RESULTS_PATH: target/performance-harness-report.json
           PERF_REQUEST_TIMEOUT_SECS: "15"
           PERF_LATENCY_SAMPLE_STRIDE: "24"
@@ -145,10 +145,8 @@ jobs:
             cat target/data-plane-bench.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-        env:
-          SERVAL_SKIP_FRONTEND_BUILD: "1"
 
-      - name: Generate step summary
+      - name: Write summary
         if: always()
         run: |
           REPORT=target/performance-harness-report.json
@@ -192,43 +190,44 @@ jobs:
               + (.adversarial_best.forged_rejection_rate * 10000 | round / 100 | tostring) + "%**"
           ' "$REPORT" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload performance report
-        uses: actions/upload-artifact@v7
+      - name: Upload report
         if: always()
+        uses: actions/upload-artifact@v7
         with:
           name: performance-harness-report
           path: target/performance-harness-report.json
           if-no-files-found: warn
 
   flamegraphs:
-    name: Representative hot-path flamegraphs
-    runs-on: ubuntu-latest
+    name: Flamegraphs
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
-    # Symbols: own cache. glibc: pprof cannot unwind static musl.
-    env:
-      CARGO_TARGET_DIR: target/ci-profiling
-      RUSTFLAGS: "-C force-frame-pointers=yes"
     permissions:
       contents: read
-
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: serval
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 1s --health-retries 30
+        # Its disk is not what gets measured.
+        command: -c fsync=off
+    # glibc: pprof cannot unwind static musl.
+    env:
+      DATABASE_URL: postgres://postgres:serval@localhost:5432/postgres
+      RUSTFLAGS: -C force-frame-pointers=yes
+      SERVAL_SKIP_FRONTEND_BUILD: "1"
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out repository
+        uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        run: rustup show
-
-      # rust-cache hashes job's environment, so flags belong here.
-      - name: Cache Rust profiling dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Set up Rust
+        uses: BTreeMap/actions/setup-rust@main
         with:
-          prefix-key: v1-serval-rust
-          shared-key: ci-profiling
-          workspaces: . -> target/ci-profiling
-          cache-bin: false
-          cache-workspace-crates: false
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache: flamegraphs
 
-      - name: Capture representative flamegraphs
+      - name: Capture flamegraphs
         run: >-
           cargo test --profile profiling --locked
           --features integration,profiling
@@ -236,7 +235,6 @@ jobs:
           representative_hot_path_flamegraphs
           -- --ignored --nocapture
         env:
-          SERVAL_SKIP_FRONTEND_BUILD: "1"
           PERF_REQUEST_TIMEOUT_SECS: "15"
           PERF_LATENCY_SAMPLE_STRIDE: "24"
           PERF_LATENCY_SAMPLE_CAPACITY: "250000"
@@ -248,7 +246,7 @@ jobs:
           PERF_FLAMEGRAPH_ADVERSARIAL_LEGIT_CONCURRENCY: "64"
           PERF_FLAMEGRAPH_WRITER_INTERVAL_MS: "120"
 
-      - name: Validate flamegraphs
+      - name: Check flamegraphs
         if: always()
         run: |
           for graph in target/flamegraphs/peak.svg target/flamegraphs/adversarial.svg; do
@@ -258,8 +256,8 @@ jobs:
 
       - name: Upload flamegraphs
         id: flamegraph-artifact
-        uses: actions/upload-artifact@v7
         if: always()
+        uses: actions/upload-artifact@v7
         with:
           name: hot-path-flamegraphs
           path: |
@@ -268,7 +266,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Generate flamegraph summary
+      - name: Write summary
         if: always()
         env:
           ARTIFACT_URL: ${{ steps.flamegraph-artifact.outputs.artifact-url }}

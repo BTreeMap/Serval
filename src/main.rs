@@ -14,8 +14,14 @@ use serval::state::{ControlState, DeliveryState};
 use serval::{api, delivery};
 
 /// High-performance snippet delivery and templating service.
+/// Version of this commit, `0.1.0-20261226-1a2b3c4`, set by CI. Without it, number alone.
+const VERSION: &str = match option_env!("BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
-#[command(name = "serval", version, about, long_about = None)]
+#[command(name = "serval", version = VERSION, about, long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -115,7 +121,7 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
         let _ = stop.send(true);
     });
 
-    tracing::info!("serval is listening");
+    tracing::info!(version = VERSION, "serval is listening");
 
     let mut control_stopped = stopped.clone();
     axum::serve(control_listener, control_app)

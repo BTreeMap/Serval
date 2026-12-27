@@ -1,5 +1,6 @@
 //! Peak load, then flood of forged ids with writes beside it.
-//! `cargo test --release --features integration --test performance_harness -- --ignored --nocapture`
+//! `cargo test --release --features integration --test performance_harness -- --ignored --nocapture`, with an empty
+//! database in `DATABASE_URL`
 #![cfg(feature = "integration")]
 
 use serde::Serialize;
@@ -14,14 +15,8 @@ use serval::state::{ControlState, DeliveryState};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-
-/// Oldest supported major.
-const POSTGRES_TAG: &str = "16-alpine";
 
 const TEST_ID_SECRET: &str = "performance-suite-id-signing-secret-please";
 
@@ -34,23 +29,11 @@ struct Harness {
     control_base: String,
     data_base: String,
     client: reqwest::Client,
-    _pg: Arc<ContainerAsync<Postgres>>,
 }
 
 impl Harness {
     async fn start() -> Self {
-        let pg = Postgres::default()
-            .with_tag(POSTGRES_TAG)
-            .start()
-            .await
-            .expect("failed to start postgres container");
-        let host = pg.get_host().await.expect("container host");
-        let port = pg
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("container port mapping");
-        let database_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-
+        let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
         let pool = db::connect(&database_url, 16)
             .await
             .expect("failed to connect and migrate");
@@ -92,7 +75,6 @@ impl Harness {
             control_base,
             data_base,
             client,
-            _pg: Arc::new(pg),
         }
     }
 
