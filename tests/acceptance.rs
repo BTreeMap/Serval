@@ -1,4 +1,5 @@
-//! Both planes over HTTP, real PostgreSQL in Docker. Feature `integration` keeps plain `cargo test` free of Docker.
+//! Both planes over HTTP, real PostgreSQL: `DATABASE_URL`, whose user may create databases. Feature `integration` keeps
+//! plain `cargo test` free of it.
 #![cfg(feature = "integration")]
 
 use base64::Engine;
@@ -9,31 +10,24 @@ use serval::api;
 use serval::auth::{AuthConfig, AuthService, OAuthSettings};
 use serval::cache::DeliveryCache;
 use serval::crypto::IdSigner;
+use serval::db::Repository;
 use serval::db::models::RouteId;
-use serval::db::{self, Repository};
 use serval::delivery;
 use serval::state::{ControlState, DeliveryState};
+use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::postgres::Postgres;
 use tokio::net::TcpListener;
-
-/// Oldest supported major.
-const POSTGRES_TAG: &str = "16-alpine";
 
 const TEST_ID_SECRET: &str = "acceptance-suite-id-signing-secret-please";
 
-/// Drop stops PostgreSQL.
 struct Harness {
     control_base: String,
     data_base: String,
     client: reqwest::Client,
     signer: IdSigner,
     repo: Repository,
-    pool: sqlx::PgPool,
-    _pg: ContainerAsync<Postgres>,
+    pool: PgPool,
 }
 
 fn route(id: &str) -> RouteId {
@@ -41,22 +35,7 @@ fn route(id: &str) -> RouteId {
 }
 
 impl Harness {
-    async fn start() -> Self {
-        let pg = Postgres::default()
-            .with_tag(POSTGRES_TAG)
-            .start()
-            .await
-            .expect("failed to start postgres container");
-        let host = pg.get_host().await.expect("container host");
-        let port = pg
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("container port mapping");
-        let database_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-
-        let pool = db::connect(&database_url, 8)
-            .await
-            .expect("failed to connect and migrate");
+    async fn start(pool: PgPool) -> Self {
         let repo = Repository::new(pool.clone());
 
         let cache = DeliveryCache::new(32 * 1024 * 1024);
@@ -91,7 +70,6 @@ impl Harness {
             signer,
             repo,
             pool,
-            _pg: pg,
         }
     }
 
@@ -372,31 +350,15 @@ struct OAuthHarness {
     control_base: String,
     client: reqwest::Client,
     repo: Repository,
-    pool: sqlx::PgPool,
+    pool: PgPool,
     jwt_secret: Vec<u8>,
     kid: String,
     issuer: String,
     audience: String,
-    _pg: ContainerAsync<Postgres>,
 }
 
 impl OAuthHarness {
-    async fn start() -> Self {
-        let pg = Postgres::default()
-            .with_tag(POSTGRES_TAG)
-            .start()
-            .await
-            .expect("failed to start postgres container");
-        let host = pg.get_host().await.expect("container host");
-        let port = pg
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("container port mapping");
-        let database_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-
-        let pool = db::connect(&database_url, 8)
-            .await
-            .expect("failed to connect and migrate");
+    async fn start(pool: PgPool) -> Self {
         let repo = Repository::new(pool.clone());
 
         let jwt_secret = b"acceptance-suite-oauth-shared-secret".to_vec();
@@ -438,7 +400,6 @@ impl OAuthHarness {
             kid,
             issuer,
             audience,
-            _pg: pg,
         }
     }
 
@@ -519,9 +480,9 @@ impl OAuthHarness {
     }
 }
 
-#[tokio::test]
-async fn cross_thread_invalidation() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn cross_thread_invalidation(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "version one" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -536,9 +497,9 @@ async fn cross_thread_invalidation() {
 }
 
 /// Client leaves while PostgreSQL commits: edit is saved, so it must be served.
-#[tokio::test]
-async fn an_edit_whose_client_left_is_served() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn an_edit_whose_client_left_is_served(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "version one" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     h.deliver(&id).await;
@@ -568,9 +529,9 @@ async fn an_edit_whose_client_left_is_served() {
     assert_eq!(h.deliver(&id).await.0, "version two");
 }
 
-#[tokio::test]
-async fn tolerant_rendering() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn tolerant_rendering(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "{{uuid}} on {{port}}" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -579,9 +540,9 @@ async fn tolerant_rendering() {
     assert_eq!(body, "{{uuid}} on 8080");
 }
 
-#[tokio::test]
-async fn content_addressed_delivery() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn content_addressed_delivery(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let content = "deterministic content";
     let expected = h.signer.content_id(content);
@@ -622,9 +583,9 @@ async fn content_addressed_delivery() {
     );
 }
 
-#[tokio::test]
-async fn restore_repoints_and_appends_history() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn restore_repoints_and_appends_history(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "original" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -655,9 +616,9 @@ async fn restore_repoints_and_appends_history() {
     );
 }
 
-#[tokio::test]
-async fn forged_ids_are_rejected_by_the_data_plane() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn forged_ids_are_rejected_by_the_data_plane(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     // Right shape, wrong MAC.
     let forged = "A".repeat(64);
@@ -681,9 +642,9 @@ async fn forged_ids_are_rejected_by_the_data_plane() {
     assert_eq!(body, "genuine");
 }
 
-#[tokio::test]
-async fn infinite_ledger() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn infinite_ledger(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -700,9 +661,9 @@ async fn infinite_ledger() {
     );
 }
 
-#[tokio::test]
-async fn content_type_update_is_metadata_only() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn content_type_update_is_metadata_only(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "{ \"k\": 1 }" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -732,9 +693,9 @@ async fn content_type_update_is_metadata_only() {
     );
 }
 
-#[tokio::test]
-async fn title_and_description_are_metadata_only() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn title_and_description_are_metadata_only(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "data" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -790,9 +751,9 @@ async fn title_and_description_are_metadata_only() {
 }
 
 /// Longest that page allows, in script that takes most bytes. Then one byte more than server allows.
-#[tokio::test]
-async fn whatever_the_page_allows_is_saved_whole() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn whatever_the_page_allows_is_saved_whole(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let longest = |units: usize| "\u{5b57}".repeat(units);
     let body =
         json!({ "content": longest(2 << 20), "title": longest(256), "description": longest(4096) });
@@ -832,9 +793,9 @@ async fn whatever_the_page_allows_is_saved_whole() {
     );
 }
 
-#[tokio::test]
-async fn etag_and_conditional_get() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn etag_and_conditional_get(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "etag payload" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -860,9 +821,9 @@ async fn etag_and_conditional_get() {
     assert!(body.is_empty(), "304 must have no body");
 }
 
-#[tokio::test]
-async fn conditional_get_reflects_update() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn conditional_get_reflects_update(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "before" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -894,9 +855,9 @@ async fn conditional_get_reflects_update() {
     assert_ne!(old_etag, new_etag, "ETag must change when content changes");
 }
 
-#[tokio::test]
-async fn immutable_etag_is_id_and_304_is_instant() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn immutable_etag_is_id_and_304_is_instant(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let content = "immutable content for etag test";
     let hash = h.signer.content_id(content);
@@ -925,9 +886,9 @@ async fn immutable_etag_is_id_and_304_is_instant() {
 }
 
 /// Eviction cannot reach caches in front, so they must ask.
-#[tokio::test]
-async fn cache_control_mutable_is_no_cache() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn cache_control_mutable_is_no_cache(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "no-cache payload" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -944,9 +905,9 @@ async fn cache_control_mutable_is_no_cache() {
     );
 }
 
-#[tokio::test]
-async fn list_snippets_pages_without_overlap() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn list_snippets_pages_without_overlap(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let mut ids = Vec::new();
     for i in 0..5 {
@@ -983,9 +944,9 @@ async fn list_snippets_pages_without_overlap() {
 }
 
 /// Time of newest version stands twice: in its row and in ledger.
-#[tokio::test]
-async fn a_new_version_moves_a_snippet_to_the_top() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn a_new_version_moves_a_snippet_to_the_top(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let mut ids = Vec::new();
     for title in ["first", "second"] {
         let created = h.create(json!({ "content": "one", "title": title })).await;
@@ -1013,9 +974,9 @@ async fn a_new_version_moves_a_snippet_to_the_top() {
     assert_eq!(top().await, ids[0]);
 }
 
-#[tokio::test]
-async fn list_snippets_rejects_invalid_limit_and_cursor() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn list_snippets_rejects_invalid_limit_and_cursor(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let asked = h.list(&[("limit", "1000")]).await;
     assert_eq!(asked["limit"], json!(50), "a larger limit is lowered");
@@ -1032,9 +993,9 @@ async fn list_snippets_rejects_invalid_limit_and_cursor() {
 }
 
 /// Two numbers, counted apart.
-#[tokio::test]
-async fn snippet_detail_caps_history_page_but_reports_exact_count() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn snippet_detail_caps_history_page_but_reports_exact_count(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -1062,9 +1023,9 @@ async fn snippet_detail_caps_history_page_but_reports_exact_count() {
     assert_eq!(history[0]["version_number"], json!(13));
 }
 
-#[tokio::test]
-async fn history_pagination_covers_full_ledger_with_stable_version_numbers() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn history_pagination_covers_full_ledger_with_stable_version_numbers(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -1113,9 +1074,9 @@ async fn history_pagination_covers_full_ledger_with_stable_version_numbers() {
     );
 }
 
-#[tokio::test]
-async fn history_page_rejects_invalid_limit_and_cursor() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn history_page_rejects_invalid_limit_and_cursor(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
@@ -1142,9 +1103,9 @@ async fn history_page_rejects_invalid_limit_and_cursor() {
 }
 
 /// `403`, not `404`: existence is no secret, content is.
-#[tokio::test]
-async fn ownership_forbids_cross_user_access() {
-    let h = OAuthHarness::start().await;
+#[sqlx::test]
+async fn ownership_forbids_cross_user_access(pool: PgPool) {
+    let h = OAuthHarness::start(pool).await;
 
     let created = h
         .create_as("alice", json!({ "content": "alice's secret" }))
@@ -1201,9 +1162,9 @@ async fn ownership_forbids_cross_user_access() {
     );
 }
 
-#[tokio::test]
-async fn admins_list_and_search_everyone_and_others_themselves() {
-    let h = OAuthHarness::start().await;
+#[sqlx::test]
+async fn admins_list_and_search_everyone_and_others_themselves(pool: PgPool) {
+    let h = OAuthHarness::start(pool).await;
     h.repo.promote("root").await.unwrap();
     let mut ids = Vec::new();
     for (sub, title) in [
@@ -1239,8 +1200,17 @@ async fn admins_list_and_search_everyone_and_others_themselves() {
         ("root", &[("q", &joes[8..40])], &["router 100%"]),
         ("ann", &[("q", &joes[8..40])], &[]),
         ("root", &[("owner_id", "joe")], &["router 100%"]),
-        ("root", &[("owner_id", "ann"), ("q", "50")], &["50 routers"]),
-        ("ann", &[("owner_id", "ann"), ("q", "50")], &["50 routers"]),
+        // Ids are searched too: space is never in one.
+        (
+            "root",
+            &[("owner_id", "ann"), ("q", "50 r")],
+            &["50 routers"],
+        ),
+        (
+            "ann",
+            &[("owner_id", "ann"), ("q", "50 r")],
+            &["50 routers"],
+        ),
         // Someone else's, asked for by name: narrows own ones to none.
         ("ann", &[("owner_id", "joe")], &[]),
     ];
@@ -1255,9 +1225,9 @@ async fn admins_list_and_search_everyone_and_others_themselves() {
     }
 }
 
-#[tokio::test]
-async fn admin_role_grants_cross_user_access() {
-    let h = OAuthHarness::start().await;
+#[sqlx::test]
+async fn admin_role_grants_cross_user_access(pool: PgPool) {
+    let h = OAuthHarness::start(pool).await;
 
     let created = h
         .create_as("alice", json!({ "content": "alice's content" }))
@@ -1316,9 +1286,9 @@ async fn admin_role_grants_cross_user_access() {
     );
 }
 
-#[tokio::test]
-async fn invalid_or_expired_tokens_are_rejected() {
-    let h = OAuthHarness::start().await;
+#[sqlx::test]
+async fn invalid_or_expired_tokens_are_rejected(pool: PgPool) {
+    let h = OAuthHarness::start(pool).await;
     let me = format!("{}/api/me", h.control_base);
 
     let resp = h.client.get(&me).send().await.expect("no-auth request");
@@ -1422,9 +1392,9 @@ async fn invalid_or_expired_tokens_are_rejected() {
     assert_eq!(me_body["is_admin"], json!(false));
 }
 
-#[tokio::test]
-async fn not_found_sweep_for_nonexistent_route() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn not_found_sweep_for_nonexistent_route(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let nonexistent = h.signer.random_id();
     let some_hash = h.signer.content_id("irrelevant content");
 
@@ -1465,9 +1435,9 @@ async fn not_found_sweep_for_nonexistent_route() {
     }
 }
 
-#[tokio::test]
-async fn malformed_ids_are_bad_request_not_not_found() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn malformed_ids_are_bad_request_not_not_found(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let too_short = "abc";
     let illegal_chars = "!".repeat(64);
     let valid_hash = h.signer.content_id("whatever");
@@ -1516,9 +1486,9 @@ async fn malformed_ids_are_bad_request_not_not_found() {
 }
 
 /// Blocks are shared between routes, ledgers are not.
-#[tokio::test]
-async fn version_and_restore_are_scoped_to_their_own_route() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn version_and_restore_are_scoped_to_their_own_route(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let a = h.create(json!({ "content": "route A v0" })).await;
     let a_id = a["id"].as_str().expect("id").to_owned();
@@ -1558,9 +1528,9 @@ async fn version_and_restore_are_scoped_to_their_own_route() {
     );
 }
 
-#[tokio::test]
-async fn update_requires_at_least_one_field() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn update_requires_at_least_one_field(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
 
@@ -1576,9 +1546,9 @@ async fn update_requires_at_least_one_field() {
     );
 }
 
-#[tokio::test]
-async fn an_edit_is_saved_whole_or_not_at_all() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn an_edit_is_saved_whole_or_not_at_all(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     h.deliver(&id).await;
@@ -1611,9 +1581,9 @@ async fn an_edit_is_saved_whole_or_not_at_all() {
     assert_eq!(h.deliver(&id).await.0, "v1");
 }
 
-#[tokio::test]
-async fn create_and_update_reject_invalid_metadata() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn create_and_update_reject_invalid_metadata(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     assert_eq!(
         h.create_status(json!({ "content": "x", "content_type": "bad\nvalue" }))
@@ -1665,18 +1635,18 @@ async fn create_and_update_reject_invalid_metadata() {
     );
 }
 
-#[tokio::test]
-async fn empty_content_is_permitted_and_deliverable() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn empty_content_is_permitted_and_deliverable(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     let (body, _) = h.deliver(&id).await;
     assert_eq!(body, "", "empty content must be stored and served verbatim");
 }
 
-#[tokio::test]
-async fn identical_content_across_routes_shares_storage_but_stays_independent() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn identical_content_across_routes_shares_storage_but_stays_independent(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let a = h.create(json!({ "content": "shared payload" })).await;
     let b = h.create(json!({ "content": "shared payload" })).await;
@@ -1710,9 +1680,9 @@ async fn identical_content_across_routes_shares_storage_but_stays_independent() 
     );
 }
 
-#[tokio::test]
-async fn updating_to_identical_content_still_appends_history() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn updating_to_identical_content_still_appends_history(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "same" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
 
@@ -1726,9 +1696,9 @@ async fn updating_to_identical_content_still_appends_history() {
     );
 }
 
-#[tokio::test]
-async fn restoring_current_version_still_appends_history() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn restoring_current_version_still_appends_history(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     let detail = h.detail(&id).await;
@@ -1748,18 +1718,18 @@ async fn restoring_current_version_still_appends_history() {
     assert_eq!(detail2["history"][0]["target_hash"], json!(current_hash));
 }
 
-#[tokio::test]
-async fn empty_snippet_list_has_no_next_cursor() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn empty_snippet_list_has_no_next_cursor(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let page = h.list(&[]).await;
     assert_eq!(page["snippets"].as_array().expect("snippets").len(), 0);
     assert!(page["next_cursor"].is_null());
 }
 
 /// Off by one hides here: page plus one row is read.
-#[tokio::test]
-async fn list_snippets_exact_page_boundary_has_no_next_cursor() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn list_snippets_exact_page_boundary_has_no_next_cursor(pool: PgPool) {
+    let h = Harness::start(pool).await;
     for i in 0..3 {
         h.create(json!({ "content": format!("s{i}") })).await;
     }
@@ -1772,9 +1742,9 @@ async fn list_snippets_exact_page_boundary_has_no_next_cursor() {
     );
 }
 
-#[tokio::test]
-async fn history_exact_page_boundary_has_no_next_cursor() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn history_exact_page_boundary_has_no_next_cursor(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "v0" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
     for i in 1..=4 {
@@ -1797,9 +1767,9 @@ async fn history_exact_page_boundary_has_no_next_cursor() {
 }
 
 /// Cursor is position, not single-use token.
-#[tokio::test]
-async fn pagination_cursor_is_idempotent_and_replayable() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn pagination_cursor_is_idempotent_and_replayable(pool: PgPool) {
+    let h = Harness::start(pool).await;
     for i in 0..5 {
         h.create(json!({ "content": format!("s{i}") })).await;
     }
@@ -1819,9 +1789,9 @@ async fn pagination_cursor_is_idempotent_and_replayable() {
 }
 
 /// Valid shape, wrong MAC.
-#[tokio::test]
-async fn tampered_cursor_mac_is_rejected() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn tampered_cursor_mac_is_rejected(pool: PgPool) {
+    let h = Harness::start(pool).await;
     for i in 0..3 {
         h.create(json!({ "content": format!("s{i}") })).await;
     }
@@ -1844,9 +1814,9 @@ async fn tampered_cursor_mac_is_rejected() {
 }
 
 /// Cursor names its kind, not its route: other route's cursor must show nothing foreign.
-#[tokio::test]
-async fn history_cursor_from_another_route_stays_scoped_to_the_path_route() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn history_cursor_from_another_route_stays_scoped_to_the_path_route(pool: PgPool) {
+    let h = Harness::start(pool).await;
 
     let a = h.create(json!({ "content": "a0" })).await;
     let a_id = a["id"].as_str().expect("id").to_owned();
@@ -1897,9 +1867,9 @@ async fn history_cursor_from_another_route_stays_scoped_to_the_path_route() {
 }
 
 /// Headers make content harmless, type stays as stored.
-#[tokio::test]
-async fn delivery_responses_carry_hardened_security_headers() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn delivery_responses_carry_hardened_security_headers(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h
         .create(json!({
             "content": "<script>alert(1)</script>",
@@ -1927,9 +1897,9 @@ async fn delivery_responses_carry_hardened_security_headers() {
     );
 }
 
-#[tokio::test]
-async fn repeated_query_params_use_the_last_value() {
-    let h = Harness::start().await;
+#[sqlx::test]
+async fn repeated_query_params_use_the_last_value(pool: PgPool) {
+    let h = Harness::start(pool).await;
     let created = h.create(json!({ "content": "{{name}}" })).await;
     let id = created["id"].as_str().expect("id").to_owned();
 
@@ -1941,9 +1911,9 @@ async fn repeated_query_params_use_the_last_value() {
 }
 
 /// Whole dump is searched for it.
-#[tokio::test]
-async fn email_is_shown_and_never_stored() {
-    let h = OAuthHarness::start().await;
+#[sqlx::test]
+async fn email_is_shown_and_never_stored(pool: PgPool) {
+    let h = OAuthHarness::start(pool).await;
     let exp = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp();
     let named = h.sign(json!({ "sub": "user-ann", "email": "ann@example.com", "exp": exp }));
     let get = |token: String| {

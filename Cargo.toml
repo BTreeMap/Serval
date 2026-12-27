@@ -7,7 +7,7 @@ license = "MIT"
 description = "Self-hosted snippet delivery with content-addressed storage and query-string templating."
 
 [features]
-# Needs Docker.
+# Needs PostgreSQL: DATABASE_URL.
 integration = []
 profiling = []
 
@@ -46,8 +46,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
 pprof = { version = "0.15", default-features = false, features = ["flamegraph"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
-testcontainers = "0.29"
-testcontainers-modules = { version = "0.16", features = ["postgres"] }
 
 [[bench]]
 name = "data_plane"
