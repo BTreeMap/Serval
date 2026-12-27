@@ -1,0 +1,57 @@
+name: Checks
+
+on:
+  workflow_call:
+
+permissions: {}
+cache-mode: none
+
+jobs:
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Lint, test and build
+        uses: BTreeMap/actions/verify-npm-project@main
+        with:
+          path: frontend
+
+  backend:
+    name: Backend
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    cache-mode: write
+    services:
+      postgres:
+        # Oldest supported major.
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: serval
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 1s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:serval@localhost:5432/postgres
+      SERVAL_SKIP_FRONTEND_BUILD: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Rust
+        uses: BTreeMap/actions/setup-rust@main
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run Clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --all-features --locked
+
+  image:
+    name: Image
+    permissions:
+      contents: read
+    cache-mode: read
+    uses: BTreeMap/actions/.github/workflows/build-rust-container-image.yml@main
