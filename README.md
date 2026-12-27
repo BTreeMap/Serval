@@ -84,7 +84,7 @@ The [operations guide](docs/operations.md) covers OpenID Connect, admins, caches
 
 Back up the PostgreSQL database and the `.env` file together. One is no use without the other. The [operations guide](docs/operations.md#backup-and-recovery) has the commands.
 
-To upgrade, run `docker compose pull` and `docker compose up -d`. Serval updates its tables when it starts. The compose file runs `latest`, the newest version on the main branch and the one this page describes. To stay on a [release](https://github.com/BTreeMap/Serval/releases), set `SERVAL_IMAGE_TAG` in `.env` and follow the README of that release, because its settings may differ.
+To upgrade, run `docker compose pull` and `docker compose up -d`. Serval updates its tables when it starts. The compose file runs `latest`, the newest version on the main branch and the one this page describes. To follow [releases](https://github.com/BTreeMap/Serval/releases) instead, set `SERVAL_IMAGE_TAG=stable` in `.env` and read the README of that release, because its settings may differ.
 
 ## Contributing
 

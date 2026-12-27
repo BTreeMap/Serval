@@ -77,7 +77,7 @@ Nothing leaks, and nothing outside gets more than it needs:
 - Never log `DATABASE_URL` or `SERVAL_SERVER_SECRET`. `log_startup_config` logs every other setting. `ApiError::Internal` logs cause, returns opaque body.
 - Control Plane sends no CORS headers. Dashboard is same origin; `npm run dev` proxies `/api`. Cross-origin browser caller = design its authentication first, then CORS.
 - Dashboard: no client-side tracking, never calls Data Plane.
-- Workflows: top-level `permissions: {}`; job that runs dependency code (`npm ci`, cargo build) gets read-only token; job with write token runs no build code. `docker-publish.yml` never runs on pull requests. Caches saved only by trusted runs: rust-cache by pushes to `main`, Docker layer cache by `docker-publish.yml` (`main`, release tags).
+- Workflows: top-level `permissions: {}`, jobs read only (`sync-skills.yml` writes). Publishing rights: BTreeMap/actions, in jobs that run no code from here.
 
 ## 3. Link answers with snippet as last saved
 
@@ -101,14 +101,14 @@ Nothing leaks, and nothing outside gets more than it needs:
 Here:
 - Rust errors: `thiserror` types, `anyhow` at boundary.
 - Wire behavior of Data Plane (framing, refusals, keep-alive, shutdown): `src/delivery/tests.rs`, real sockets, filled cache, no database.
-- Behavior change needs test in `tests/acceptance.rs`: real PostgreSQL via testcontainers, both planes over HTTP. Image tag `POSTGRES_TAG` = oldest supported major.
+- Behavior change needs test in `tests/acceptance.rs`: real PostgreSQL, both planes over HTTP. `#[sqlx::test]` gives each test a migrated database of its own (`DATABASE_URL` user must be allowed to create databases). CI runs oldest supported major.
 - Must stay green whatever else changes: `cross_thread_invalidation`, `tolerant_rendering`, `content_addressed_delivery`, `infinite_ledger` (100 edits = 101 rows), `forged_ids_are_rejected_by_the_data_plane`.
-- Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. CI runs it on `x86_64-unknown-linux-musl`, the build the image ships. Thresholds = `PERF_*` variables; canonical set in `performance-harness.yml`. Report: `target/performance-harness-report.json`.
+- Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. CI runs it on `x86_64-unknown-linux-musl`, the build the image ships. Thresholds = `PERF_*` variables; canonical set in `performance.yml`. Report: `target/performance-harness-report.json`.
 - Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`. Built on glibc target: pprof on static musl unwinds almost no frames.
-- `docker-publish.yml` runs `.github/smoke.sh` on each built image before push: read-only root, no capabilities, create through Control Plane, fetch from Data Plane. It follows green `Quality Gate` on `main` only.
+- `.github/smoke-test.sh` = image as compose file runs it: read-only root, no capabilities, create through Control Plane, fetch from Data Plane. CI runs it on both platforms, in pull requests and on image it publishes.
 - `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
 - Frontend tests run through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts`, `src/kit/*.test.ts` cover pure core; `src/public-assets.test.ts` checks files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
-- `npm run verify` = lint, test, build. Only way workflows and `Dockerfile` produce `frontend/dist`. No bare `npm run build` there.
+- `npm run verify` = lint, test, build: what CI runs. `Dockerfile` only builds.
 
 ## 5. Request does only needed work
 
@@ -148,9 +148,9 @@ Here:
 
 Here:
 - Image holds `/serval` and CA bundle, one layer, uid 65532. No glibc: it puts far more C in process than musl.
-- `Dockerfile` = only build recipe. Image and release binaries both come out of it (`build-binaries.yml` exports image root).
+- `Dockerfile` = only build recipe. Released binaries are taken out of image.
 - Settings in `src/config.rs`.
-- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`; Node version in `Dockerfile` and `.github/actions/frontend/action.yml`; `icon/mark.svg` (only icon source), same shapes in `src/face.tsx`, icons and manifest in `public/` from `src/kit/icons.sh` (rsvg-convert, ImageMagick, run by hand; tests compare); placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`) in `lib/template-cost.ts`, where `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there.
+- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`; Node version in `Dockerfile` and in `verify-npm-project` of BTreeMap/actions; `icon/mark.svg` (only icon source), same shapes in `src/face.tsx`, icons and manifest in `public/` from `src/kit/icons.sh` (rsvg-convert, ImageMagick, run by hand; tests compare); placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`) in `lib/template-cost.ts`, where `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there.
 - `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. `typescript` stays `~6.0` while `typescript-eslint` rejects 7. `pprof` = dev-dependency; release binary never links it.
 - One way each: every dashboard request goes through `api.ts`, no `fetch` elsewhere; delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
 
@@ -194,8 +194,9 @@ cargo fmt --all -- --check
 cargo clippy --all-features --all-targets -- -D warnings
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres SERVAL_SERVER_SECRET=$(openssl rand -hex 32) cargo run
 cargo test                                                                 # unit
-cargo test --features integration -- --test-threads=1                      # unit and acceptance, needs Docker
-docker build -t serval:dev . && .github/smoke.sh serval:dev                # image as shipped
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres   # for tests below
+cargo test --all-features                                                  # unit and acceptance
+docker build -t serval:dev . && .github/smoke-test.sh serval:dev           # image as shipped
 cargo bench                                                                # Data Plane CPU per request
 cargo test --release --features integration --test performance_harness -- --ignored --nocapture
 RUSTFLAGS="-C force-frame-pointers=yes" cargo test --profile profiling --features integration,profiling \
@@ -224,6 +225,14 @@ cd frontend && npm ci && npm run verify                                    # lin
 | `frontend/src/kit/` | Look, loading and failure, same files in all four apps |
 | `frontend/src/` | API client, sign-in, screens |
 | `.github/skills` | Submodule of [BTreeMap/SKILLs](https://github.com/BTreeMap/SKILLs), read-only here; `.claude/skills` links to it; `sync-skills.yml` advances it |
+
+## CI and releases
+
+- Checks = `.github/workflows/checks.yml`, read rights only. Publishing waits for whole file: new check = job there, nowhere else.
+- `ci.yml`, `update-container-image-tags.yml` = same in every project. Jobs that write come only from [BTreeMap/actions](https://github.com/BTreeMap/actions); its AGENTS.md has rules for rights and caches.
+- Merge to `main` = version `x.y.z-date-commit`, published as pre-release once checks pass. x.y.z = `version` in `Cargo.toml`: change it, then `cargo check` for `Cargo.lock`. Never create release or Git tag by hand.
+- Release = pre-release box cleared on Releases page. Image tags follow.
+- Faster check still fails for every reason it failed before. Skipped, cached or narrowed so that it cannot = not a check.
 
 ## Commits
 
