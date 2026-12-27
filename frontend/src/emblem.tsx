@@ -1,7 +1,7 @@
-import type { Face } from "#kit/Animal.tsx";
+import type { Emblem } from "noiseless";
 
 // `icon/mark.svg` in parts, so that eyes can close.
-export const serval: Face = {
+export const serval: Emblem = {
     name: "Serval",
     shape: (
         <path d="M16 12C16.7 12 17.3 12 17.9 12.2 17.9 8 19.6 4.4 23.2 2.4 25.8 4 27 8.4 25.8 14.4 26.6 17.4 25.8 20.4 23.4 23 21.4 25.4 19 27.4 16 27.6 13 27.4 10.6 25.4 8.6 23 6.2 20.4 5.4 17.4 6.2 14.4 5 8.4 6.2 4 8.8 2.4 12.4 4.4 14.1 8 14.1 12.2 14.7 12 15.3 12 16 12Z" />

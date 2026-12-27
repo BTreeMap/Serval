@@ -29,11 +29,11 @@ test("no comment in the favicon contains a double hyphen", () => {
     }
 });
 
-test("the drawn face is the icon", () => {
-    const face = read("src/face.tsx");
+test("the emblem is the icon", () => {
+    const emblem = read("src/emblem.tsx");
     const icon = read(FAVICON);
-    const paths = [...face.matchAll(/ d="([^"]+)"/g)].map(([, d]) => d);
-    const eyes = [...face.matchAll(/\[([\d.]+), ([\d.]+)\]/g)];
+    const paths = [...emblem.matchAll(/ d="([^"]+)"/g)].map(([, d]) => d);
+    const eyes = [...emblem.matchAll(/\[([\d.]+), ([\d.]+)\]/g)];
     assert.ok(paths.length > 0 && eyes.length > 0);
     for (const d of paths) assert.ok(icon.includes(`d="${d}"`), d);
     for (const [, x, y] of eyes) assert.ok(icon.includes(`cx="${x}" cy="${y}"`), `${x} ${y}`);

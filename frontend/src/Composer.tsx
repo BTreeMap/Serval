@@ -1,11 +1,5 @@
 import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Button } from "#kit/Button.tsx";
-import { Choice } from "#kit/Choice.tsx";
-import { InPlace } from "#kit/InPlace.tsx";
-import { Invalid } from "#kit/invalid.ts";
-import { Note } from "#kit/Note.tsx";
-import { SIZE, tooLong } from "#kit/sizes.ts";
-import { useAction } from "#kit/useAction.ts";
+import { Button, Choice, InPlace, Invalid, Note, SIZE, tooLong, useAction } from "noiseless";
 import type { Draft } from "./lib/draft";
 import { messageOf } from "./lib/errors";
 import { formatCount, formatLargeSize } from "./lib/format";
@@ -79,7 +73,7 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
                 </div>
             </form>
             {cost && (
-                <Note tone="warn" id={advice}>
+                <Note kind="warn" id={advice}>
                     {`{{${cost.key}}}`} appears {formatCount(cost.count)} times. A 16 KB value makes the response {formatLargeSize(cost.largestResponse)}.
                 </Note>
             )}

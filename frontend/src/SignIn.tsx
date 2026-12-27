@@ -1,9 +1,7 @@
 import { useState } from "react";
-import { Button } from "#kit/Button.tsx";
-import { Gate } from "#kit/Gate.tsx";
-import { Note } from "#kit/Note.tsx";
+import { Button, Gate, Note } from "noiseless";
 import { useAuth } from "./auth-context";
-import { serval } from "./face";
+import { serval } from "./emblem";
 
 export function SignIn() {
     const { mode, startOAuthLogin } = useAuth();
@@ -24,7 +22,7 @@ export function SignIn() {
     };
 
     return (
-        <Gate face={serval}>
+        <Gate emblem={serval}>
             <Button kind="main" busy={busy} onClick={start}>
                 {mode === null ? "Try again" : "Sign in"}
             </Button>

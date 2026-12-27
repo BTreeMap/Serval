@@ -46,7 +46,7 @@ What issued link is made of = permanent. Change any and every link dies:
 
 Client is someone else's software, value may be pasted from anywhere: honest one is never refused, never cut.
 - Input: take all that standard allows, and some drift: longer, padded, other case. Refuse only what no honest client sends, such as NUL, which PostgreSQL text cannot hold: 4xx, never 500, and honest request pays nothing for check. Output: exactly as standard says.
-- Length = one `len()` where value is saved, in server only. Bytes: name 256, line 1,024, note 16 KiB, link 64 KiB, text 8 MiB. Page allows a quarter in UTF-16 units (`kit/sizes.ts`) and says when text is longer; never `maxLength`, which cuts pasted text unseen. Columns = `text`, no length. What software makes (id, key, token) = its own format, no size here. Whole request = twice largest honest one, at least.
+- Length = one `len()` where value is saved, in server only. Bytes: name 256, line 1,024, note 16 KiB, link 64 KiB, text 8 MiB. Page allows a quarter in UTF-16 units (`SIZE` of `noiseless`) and says when text is longer; never `maxLength`, which cuts pasted text unseen. Columns = `text`, no length. What software makes (id, key, token) = its own format, no size here. Whole request = twice largest honest one, at least.
 
 ## 2. Only verified id is served, only verified identity edits
 
@@ -107,7 +107,7 @@ Here:
 - Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`. Built on glibc target: pprof on static musl unwinds almost no frames.
 - `.github/smoke-test.sh` = image as compose file runs it: read-only root, no capabilities, create through Control Plane, fetch from Data Plane. CI runs it on both platforms, in pull requests and on image it publishes.
 - `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
-- Frontend tests run through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts`, `src/kit/*.test.ts` cover pure core; `src/public-assets.test.ts` checks files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
+- Frontend tests run through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts` cover pure core; `src/icons.test.ts` and `src/public-assets.test.ts` check files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
 - `npm run verify` = lint, test, build: what CI runs. `Dockerfile` only builds.
 
 ## 5. Request does only needed work
@@ -139,7 +139,7 @@ Here:
 
 - First check that problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use. Files small, single-purpose.
 - One fact, one place. So no `.env.example`. Copies that cannot be avoided are named under "Here" and change together.
-- One maintainer, four apps: same problem = same solution, same name, same words; difference needs reason. Same outright: `frontend/src/kit/`, names in `docs/`, shape of `docker-compose.yml` and `.env`, input sizes.
+- One maintainer, four apps: same problem = same solution, same name, same words; difference needs reason. Same outright: UI kit (npm package `noiseless`: change it in BTreeMap/ui, then raise it here), `frontend/icon/icons.sh`, names in `docs/`, shape of `docker-compose.yml` and `.env`, input sizes.
 - Linux only: no code, CI job or binary for another system.
 - Image = `scratch` and one static musl binary; runs as plain user, read-only, without capabilities. New runtime file only if binary cannot run without it. arm64 binary is non-PIE (Rust aarch64 musl has no static-pie): accepted.
 - Dependencies latest stable, none unused, no unused feature, test-only crate under `[dev-dependencies]`. Official actions pinned to `v{major}`.
@@ -150,7 +150,7 @@ Here:
 - Image holds `/serval` and CA bundle, one layer, uid 65532. No glibc: it puts far more C in process than musl.
 - `Dockerfile` = only build recipe. Released binaries are taken out of image.
 - Settings in `src/config.rs`.
-- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`; Node version in `Dockerfile` and in `verify-npm-project` of BTreeMap/actions; `icon/mark.svg` (only icon source), same shapes in `src/face.tsx`, icons and manifest in `public/` from `src/kit/icons.sh` (rsvg-convert, ImageMagick, run by hand; tests compare); placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`) in `lib/template-cost.ts`, where `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there.
+- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`; Node version in `Dockerfile` and in `verify-npm-project` of BTreeMap/actions; `icon/mark.svg` (only icon source), same shapes in `src/emblem.tsx`, icons and manifest in `public/` from `icon/icons.sh` (rsvg-convert, ImageMagick, run by hand; tests compare); placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`) in `lib/template-cost.ts`, where `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there.
 - `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. `typescript` stays `~6.0` while `typescript-eslint` rejects 7. `pprof` = dev-dependency; release binary never links it.
 - One way each: every dashboard request goes through `api.ts`, no `fetch` elsewhere; delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
 
@@ -166,10 +166,10 @@ Who reads what:
 Words:
 - Text on screen, in CLI, log and error = least that works. Three jobs only: name a thing, say what a choice costs before it is made, say how to recover from failure. None of them, or screen already says it = delete.
 - Standard term, one name per thing. No hype, no homely word ("bound to its hostname", not "belongs to it forever"). Heading, label = noun. Button = verb. Labels of one set = one shape. Placeholder = name of value. Server "responds" and "returns"; who runs it = "server administrator". No dash, no "(s)", no "optional".
-- Full sentence only for note, question, log line, server's error. Error on screen = cause alone, one line on phone (kit README, "What fails"), so server's message is written for user.
+- Full sentence only for note, question, log line, server's error. Error on screen = cause alone, one line on phone (design guide of `noiseless`, "Failing"), so server's message is written for user.
 
 Behavior:
-- Screen work: read `frontend/src/kit/README.md` first: look, what takes time, what fails. New class in app's own CSS only when kit has none. No Tailwind, no web font, no second icon set.
+- Screen work: read `frontend/node_modules/noiseless/docs/design.md` first: look, waiting, failing. New class in app's own CSS only when `noiseless` has none. No Tailwind, no web font, no second icon set.
 - What page waits for = `Source`, shown by `useAnswer`. No loading flag, no fetch in component.
 - Nothing typed is lost; nothing on screen moves for passing state. Ask before what cannot be taken back, never before what undoes another action. Light and dark follow device.
 
@@ -177,15 +177,15 @@ Here:
 - Say `link`, not delivery URL. Number on screen has its condition.
 - Sources in `frontend/src/sources.ts`. Snippet page: head at once from pressed row (router `state`), then details and text together (one source), text in `Unroll`. First page's sources (`sourcesOf`) are read before first render, beside sign-in check: new page = add it there.
 - New page starts at top (`usePlace`), same page with other filters stays. Back and Forward keep place: needs list on screen in same frame, so remembered list.
-- Search and user live in address (`lib/filters.ts`), so Back, reload and bookmark keep them. Router state (`SnippetState`) takes that address to snippet page for its back arrow, and through edit. Admin starts with everyone's snippets and narrows by `Whose` (kit) beside heading, same as in Lynx.
-- Cursor is black box: store, send back, never parse. After create, update or restore: `changed("snippets")`, first page of every list is read again and `renew` keeps pages after it. `version_number` comes from server, never from array position.
+- Search and user live in address (`lib/filters.ts`), so Back, reload and bookmark keep them. Router state (`SnippetState`) takes that address to snippet page for its back arrow, and through edit. Admin starts with everyone's snippets and narrows by `Whose` beside heading, same as in Lynx.
+- Cursor is black box: store, send back, never parse. After create, update or restore: `answers.changed("snippets")`, first page of every list is read again and `pages.renew` keeps pages after it. `version_number` comes from server, never from array position.
 - Icon = kind of snippet, from content type, else extension in title, else plain text (`lib/kinds.ts`). Nothing stored for it. Tone = which snippet, from its id.
 - Version row leads with `target_hash` (`Slip`): it says which text. Mark = `Patches` from `target_hash`: same text, same mark. Number says only order, so it stands below, with editor when someone else.
 - Restore shows only where text differs from live one (`history[0]`), so row without it = what snippet serves now. No label for it: newest stands first.
 - `Composer` = one form for new snippet and edit. Edit sends changed fields only (`changesFrom`): same text sent again = needless version.
 - User shows as email from `/api/me` for self, first 8 characters of id for others. Full id always copyable (`UserId`, menus).
 - Only `ApiError` message reaches user (`messageOf`).
-- Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note tone="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted. `template-cost.ts` scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
+- Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note kind="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted. `template-cost.ts` scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
 
 ## Commands
 
@@ -222,7 +222,7 @@ cd frontend && npm ci && npm run verify                                    # lin
 | `src/auth/` | Auth modes, token validation, key set cache |
 | `tests/`, `benches/` | Acceptance suite, upgrade from an older database, performance harness, CPU-per-request benchmark |
 | `frontend/src/lib/` | Pure core |
-| `frontend/src/kit/` | Look, loading and failure, same files in all four apps |
+| `frontend/icon/` | Icon source `mark.svg`; `icons.sh` makes `public/` from it |
 | `frontend/src/` | API client, sign-in, screens |
 | `.github/skills` | Submodule of [BTreeMap/SKILLs](https://github.com/BTreeMap/SKILLs), read-only here; `.claude/skills` links to it; `sync-skills.yml` advances it |
 

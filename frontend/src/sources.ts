@@ -1,6 +1,4 @@
-import { again, changed, extend, get, type Source } from "#kit/answers.ts";
-import { append, renew, type Pages } from "#kit/pages.ts";
-import { SIZE, tooLong } from "#kit/sizes.ts";
+import { answers, pages, SIZE, tooLong, type Pages, type Source } from "noiseless";
 import { api, ApiError, type HistoryItem, type SnippetDetail, type SnippetSummary } from "./api";
 import { messageOf } from "./lib/errors";
 import { readFilters, writeFilters, type Filters } from "./lib/filters";
@@ -23,12 +21,12 @@ export const snippets = (filters: Filters): Source<Pages<SnippetSummary>> => ({
         if (problem) throw new Error(problem);
         return listPage(filters, undefined, signal);
     },
-    join: (before, now) => renew(before, now, byId),
+    join: (before, now) => pages.renew(before, now, byId),
 });
 
 export async function moreSnippets(filters: Filters, next: string): Promise<void> {
     const page = await listPage(filters, next);
-    extend(snippets(filters), (list) => append(list, next, page, byId));
+    answers.extend(snippets(filters), (list) => pages.append(list, next, page, byId));
 }
 
 // Hash names its text forever.
@@ -59,17 +57,17 @@ export const snippet = (id: string): Source<OpenSnippet | null> => ({
         const detail = await api.getSnippet(id, {}, signal).catch((e: unknown) => (isMissing(e) ? null : readable(e)));
         if (!detail) return null;
         const versions = { items: detail.history, next: detail.history_next_cursor };
-        return { detail, versions, text: await get(text(id, detail.history[0].target_hash)) };
+        return { detail, versions, text: await answers.get(text(id, detail.history[0].target_hash)) };
     },
-    join: (before, now) => before && now && { ...now, versions: renew(before.versions, now.versions, byNumber) },
+    join: (before, now) => before && now && { ...now, versions: pages.renew(before.versions, now.versions, byNumber) },
 });
 
-export const textOf = (id: string): Promise<string> => get(snippet(id)).then((open) => open?.text ?? Promise.reject(new Error(MISSING)));
+export const textOf = (id: string): Promise<string> => answers.get(snippet(id)).then((open) => open?.text ?? Promise.reject(new Error(MISSING)));
 
 export async function moreVersions(id: string, next: string): Promise<void> {
     const { history, next_cursor } = await api.listSnippetHistory(id, { cursor: next }).catch(readable);
     const page = { items: history, next: next_cursor };
-    extend(snippet(id), (open) => open && { ...open, versions: append(open.versions, next, page, byNumber) });
+    answers.extend(snippet(id), (open) => open && { ...open, versions: pages.append(open.versions, next, page, byNumber) });
 }
 
 export function sourcesOf({ pathname, search }: { pathname: string; search: string }): readonly Source<unknown>[] {
@@ -80,6 +78,6 @@ export function sourcesOf({ pathname, search }: { pathname: string; search: stri
 
 // Lists too: snippet moved to their top.
 export async function reread(id: string): Promise<void> {
-    changed("snippets");
-    await again(snippet(id)).catch(() => {});
+    answers.changed("snippets");
+    await answers.again(snippet(id)).catch(() => {});
 }

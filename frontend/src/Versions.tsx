@@ -1,20 +1,26 @@
 import { memo, useState } from "react";
 import { Eye, EyeOff, Link as LinkIcon, Undo2 } from "lucide-react";
-import { ahead, get, type Source } from "#kit/answers.ts";
-import { IconButton } from "#kit/Button.tsx";
-import { CopyItem, Slip, UserId } from "#kit/Copy.tsx";
-import { InPlace } from "#kit/InPlace.tsx";
-import { Menu, MenuItem } from "#kit/Menu.tsx";
-import { More } from "#kit/More.tsx";
-import { Patches } from "#kit/Tile.tsx";
-import { Unread } from "#kit/Unread.tsx";
-import { Unroll } from "#kit/Unroll.tsx";
-import { useAction } from "#kit/useAction.ts";
-import { useAnswer } from "#kit/useAnswer.ts";
-import { day } from "#kit/words.ts";
+import {
+    answers,
+    CopyMenuItem,
+    day,
+    IconButton,
+    InPlace,
+    Menu,
+    MenuItem,
+    More,
+    Patches,
+    Slip,
+    Unread,
+    Unroll,
+    useAction,
+    useAnswer,
+    UserId,
+    type Source,
+} from "noiseless";
 import { api, deliveryUrl, type HistoryItem } from "./api";
 import { useAuth } from "./auth-context";
-import { serval } from "./face";
+import { serval } from "./emblem";
 import { messageOf } from "./lib/errors";
 import { moreVersions, reread, text, type OpenSnippet } from "./sources";
 
@@ -64,14 +70,14 @@ const Version = memo(function Version({ id, version: v, live }: { id: string; ve
                     </div>
                     <span className="ends">
                         {!live && <IconButton label={`Restore version ${v.version_number}`} icon={Undo2} busy={busy} onClick={() => run(restore)} />}
-                        <Menu onOpen={() => ahead(source)}>
+                        <Menu onOpen={() => answers.ahead(source)}>
                             <MenuItem icon={shown ? EyeOff : Eye} onSelect={() => setShown(!shown)}>
                                 {shown ? "Hide text" : "Show text"}
                             </MenuItem>
-                            <CopyItem text={() => get(source)}>Copy text</CopyItem>
-                            <CopyItem text={deliveryUrl(v.target_hash)} icon={LinkIcon}>
+                            <CopyMenuItem text={() => answers.get(source)}>Copy text</CopyMenuItem>
+                            <CopyMenuItem text={deliveryUrl(v.target_hash)} icon={LinkIcon}>
                                 Copy link
-                            </CopyItem>
+                            </CopyMenuItem>
                         </Menu>
                     </span>
                 </div>
@@ -86,7 +92,7 @@ function Text({ source }: { source: Source<string> }) {
     const { value } = answer;
     if (answer.tag === "failed") {
         return (
-            <Unread face={serval} busy={answer.busy}>
+            <Unread emblem={serval} busy={answer.busy}>
                 {answer.error}
             </Unread>
         );
