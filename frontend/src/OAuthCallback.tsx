@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Button, Gate, Note } from "noiseless";
 import { useAuth } from "./auth-context";
@@ -19,17 +19,19 @@ export function OAuthCallback() {
           ? "Incomplete answer from the identity provider"
           : null;
 
+    // Code works once. Trade ends with another probe: its `loading` and new settings must not start trade again.
+    const trade = useEffectEvent(completeOAuthLogin);
     useEffect(() => {
-        if (loading || mode !== "oauth" || refused || !code || !state) return;
+        if (mode !== "oauth" || refused || !code || !state) return;
         let left = false;
-        completeOAuthLogin(code, state).then(
+        trade(code, state).then(
             () => left || navigate("/", { replace: true }),
             (cause: unknown) => left || setFailed(cause instanceof Error ? cause.message : "Sign-in failed"),
         );
         return () => {
             left = true;
         };
-    }, [loading, mode, refused, code, state, completeOAuthLogin, navigate]);
+    }, [mode, refused, code, state, navigate]);
 
     if (!loading && mode !== "oauth") return <Navigate to="/" replace />;
 
