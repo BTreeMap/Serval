@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod db;
 pub mod delivery;
 pub mod renderer;
+mod settings;
 pub mod state;
 
 /// For requests under way when process is told to stop. Docker kills after 10 seconds.

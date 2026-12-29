@@ -29,6 +29,7 @@ impl AuthMode {
     }
 }
 
+#[derive(Debug, Clone)]
 pub enum AuthConfig {
     None,
     Oauth(OAuthSettings),

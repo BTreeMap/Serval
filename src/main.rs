@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::signal;
 use tokio::sync::watch;
@@ -13,7 +14,6 @@ use serval::db::{self, Repository};
 use serval::state::{ControlState, DeliveryState};
 use serval::{GRACE, api, delivery};
 
-/// High-performance snippet delivery and templating service.
 /// Version of this commit, `0.1.0-20261226-1a2b3c4`, set by CI. Without it, number alone.
 const VERSION: &str = match option_env!("BUILD_VERSION") {
     Some(version) => version,
@@ -75,7 +75,7 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
     // One for both planes: write evicts what read would load.
     let cache = DeliveryCache::new(config.cache_byte_budget);
     let signer = crypto::IdSigner::new(&config.server_secret);
-    let auth = std::sync::Arc::new(
+    let auth = Arc::new(
         AuthService::new(config.auth)
             .await
             .context("failed to initialize the auth service")?,
@@ -93,7 +93,7 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
         cache: cache.clone(),
         auth,
         signer: signer.clone(),
-        data_plane_url: config.data_plane_url.as_deref().map(std::sync::Arc::from),
+        data_plane_url: config.data_plane_url.as_deref().map(Arc::from),
     };
     let delivery_state = DeliveryState {
         repo: delivery_repo,
@@ -111,7 +111,9 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
                 config.control_plane_addr
             )
         })?;
+    let control_addr = control_listener.local_addr()?;
     let delivery_listeners = bind_delivery_listeners(config.data_plane_addr)?;
+    let delivery_addr = delivery_listeners[0].local_addr()?;
 
     let (stop, stopped) = watch::channel(false);
     let workers = delivery::spawn_workers(delivery_listeners, &delivery_state, &stopped)
@@ -121,7 +123,12 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
         let _ = stop.send(true);
     });
 
-    tracing::info!(version = VERSION, "serval is listening");
+    tracing::info!(
+        version = VERSION,
+        control_plane = %control_addr,
+        data_plane = %delivery_addr,
+        "serval is listening"
+    );
 
     let stopping = |mut stop: watch::Receiver<bool>| async move {
         let _ = stop.wait_for(|&stop| stop).await;
@@ -146,16 +153,11 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
 }
 
 /// Kernel spreads connections over them.
-fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener>> {
+fn bind_delivery_listeners(mut addr: SocketAddr) -> Result<Vec<std::net::TcpListener>> {
     let n = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .max(1);
-    tracing::info!(
-        addr = %addr,
-        listeners = n,
-        "data plane: SO_REUSEPORT — binding {n} parallel accept queues"
-    );
     let mut listeners = Vec::with_capacity(n);
     for _ in 0..n {
         let sock = match addr {
@@ -170,6 +172,8 @@ fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener
         sock.bind(addr)
             .with_context(|| format!("bind delivery socket to {addr}"))?;
         let listener = sock.listen(65535).context("listen on delivery socket")?;
+        // Port 0: first one draws, rest take same.
+        addr = listener.local_addr()?;
         // Worker registers it with its own runtime.
         listeners.push(listener.into_std().context("detach delivery socket")?);
     }
@@ -178,17 +182,10 @@ fn bind_delivery_listeners(addr: SocketAddr) -> Result<Vec<std::net::TcpListener
 
 /// Secrets are left out.
 fn log_startup_config(config: &Config) {
-    tracing::info!(
-        control_plane = %config.control_plane_addr,
-        data_plane    = %config.data_plane_addr,
-        "network addresses"
-    );
-
     match &config.data_plane_url {
         Some(url) => tracing::info!(url = %url, "data plane public URL"),
         None => tracing::warn!(
-            "DATA_PLANE_PUBLIC_URL unset — dashboard will infer data plane \
-             origin from browser location (fine for same-host deployments)"
+            "DATA_PLANE_PUBLIC_URL is not set: links in the dashboard lead to port 3000 of its own host"
         ),
     }
 
@@ -206,8 +203,7 @@ fn log_startup_config(config: &Config) {
 
     match &config.auth {
         AuthConfig::None => tracing::warn!(
-            "auth=none: all requests are trusted as a dev superuser; \
-             never use this mode in production"
+            "AUTH_MODE=none: every request acts as an admin, so nobody else may reach the control plane"
         ),
         AuthConfig::Oauth(s) => tracing::info!(
             issuer             = %s.issuer,
