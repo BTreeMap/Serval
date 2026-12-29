@@ -155,7 +155,7 @@ Serval applies its schema migrations when it starts and records them in the data
 | Idle time between requests | 120 s | The connection closes |
 | Time that a response may be blocked on a slow client | 30 s | The connection closes |
 
-The dashboard allows a quarter of each length, counted in UTF-16 units. A unit takes at most 3 bytes, so the API accepts whatever the dashboard does.
+The dashboard allows a quarter of each length, counted in UTF-16 units. A unit takes at most 3 bytes, so the API accepts whatever the dashboard does. A text of very many lines is slow to edit in the browser: on a machine with two cores, Chrome 161 took 0.7 s to show 8,000 lines in the dashboard's text field and 7 s for 32,000, because this time grows with the square of the number of lines. The API and the data plane have no such cost.
 
 A search has no index, because an index would slow every new snippet down. It reads titles and ids, newest first, until it has filled a page. If nothing matches it reads them all, which took 9 ms with 20,000 snippets on PostgreSQL 16.
 

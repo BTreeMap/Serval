@@ -32,8 +32,9 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_PASSWORD: serval
+          PGDATA: /memory
         ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 1s --health-retries 30
+        options: --tmpfs /memory --health-cmd pg_isready --health-interval 1s --health-retries 30
     env:
       DATABASE_URL: postgres://postgres:serval@localhost:5432/postgres
       SERVAL_SKIP_FRONTEND_BUILD: "1"
@@ -55,3 +56,52 @@ jobs:
       contents: read
     cache-mode: read
     uses: BTreeMap/actions/.github/workflows/build-rust-container-image.yml@main
+
+  # Browsers against the program as it is released.
+  e2e:
+    name: End-to-end tests
+    needs: image
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: serval
+          PGDATA: /memory
+        ports: ["5432:5432"]
+        options: --tmpfs /memory --health-cmd pg_isready --health-interval 1s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:serval@localhost:5432/postgres
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Install Chromium
+        run: |
+          npm ci --prefix e2e
+          e2e/node_modules/.bin/playwright-core install chromium
+      - name: Download server
+        uses: actions/download-artifact@v8
+        with:
+          name: container-image-amd64
+      - name: Run browsers against the server
+        env:
+          SERVAL: serval-linux-amd64
+          # Same use on every change.
+          SEED: 1
+        run: |
+          chmod +x "$SERVAL" # artifact lost it
+          node --test e2e/*.test.mjs
+      - name: Upload screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: e2e/failed
+          if-no-files-found: ignore

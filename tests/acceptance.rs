@@ -21,6 +21,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+mod relay;
+
 const TEST_ID_SECRET: &str = "acceptance-suite-id-signing-secret-please";
 
 struct Harness {
@@ -1838,4 +1840,80 @@ async fn email_is_shown_and_never_stored(pool: PgPool) {
             "{table}: {rows:?}"
         );
     }
+}
+
+/// Once, and before that whose snippet it is. Counted on the wire, where a pool that tests its connections first and a loop
+/// over rows both show.
+#[sqlx::test]
+async fn requests_ask_the_database_no_more_than_they_must(pool: PgPool) {
+    let (url, done) = relay::start(&pool).await;
+    let h = Harness::start(serval::db::connect(&url, 1).await.unwrap()).await;
+    let snippet = h.create(json!({ "content": "one" })).await;
+    let at = format!("/api/snippets/{}", snippet["id"].as_str().unwrap());
+    let text = format!("{}/{}", h.data_base, snippet["id"].as_str().unwrap());
+    let one = h.signer.content_id("one");
+    let send = async |method: reqwest::Method, url: String, body: Option<Value>| {
+        let mut request = h.client.request(method.clone(), &url);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        assert!(response.status().is_success(), "{method} {url}");
+        response.bytes().await.unwrap();
+    };
+    let (get, post, patch) = (
+        reqwest::Method::GET,
+        reqwest::Method::POST,
+        reqwest::Method::PATCH,
+    );
+    let base = &h.control_base;
+    let cases = [
+        (&get, format!("{base}/api/me"), None, 0),
+        (&get, format!("{base}/api/snippets"), None, 1),
+        (&get, format!("{base}/api/snippets?q=one"), None, 1),
+        (
+            &post,
+            format!("{base}/api/snippets"),
+            Some(json!({ "content": "x" })),
+            1,
+        ),
+        (&get, format!("{base}{at}"), None, 1),
+        (&get, text.clone(), None, 1),
+        // from memory
+        (&get, format!("{text}?name=x"), None, 0),
+        (
+            &patch,
+            format!("{base}{at}"),
+            Some(json!({ "content": "two" })),
+            2,
+        ),
+        (&get, text.clone(), None, 1),
+        (
+            &patch,
+            format!("{base}{at}"),
+            Some(json!({ "title": "t" })),
+            2,
+        ),
+        (&get, format!("{base}{at}/history?limit=1"), None, 1),
+        (&get, format!("{base}{at}/versions/{one}"), None, 2),
+        (
+            &post,
+            format!("{base}{at}/restore"),
+            Some(json!({ "target_hash": one })),
+            2,
+        ),
+    ];
+    for (method, url, body, expected) in cases {
+        let before = done.statements();
+        send(method.clone(), url.clone(), body).await;
+        assert_eq!(done.statements() - before, expected, "{method} {url}");
+    }
+
+    // Sqlx asks a connection that comes back if it still works. It must not ask before use, too.
+    let before = done.turns();
+    for _ in 0..20 {
+        send(get.clone(), format!("{base}/api/snippets"), None).await;
+    }
+    let turns = done.turns() - before;
+    assert!((39..=41).contains(&turns), "{turns} turns for 20 requests");
 }
