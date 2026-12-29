@@ -28,9 +28,9 @@ pub struct CachedSnippet {
 }
 
 impl CachedSnippet {
-    /// Constant = `Arc`s, moka key, node, 64-byte id.
     fn weight(&self) -> u32 {
-        const OVERHEAD: usize = 224;
+        /// This struct, its `Arc`, moka's key and node: measured, with mimalloc.
+        const OVERHEAD: usize = 448;
         let bytes = self.content.len()
             + self.template.heap_bytes()
             + self.content_type.as_bytes().len()
@@ -327,6 +327,44 @@ mod tests {
         let small = DeliveryCache::new(64);
         small.keep(&id, &entry);
         assert!(small.near(&id, |_| ()).is_none());
+    }
+
+    /// What thread holds is counted, and stays within its share of budget, whatever comes and goes.
+    #[tokio::test]
+    async fn a_thread_keeps_no_more_than_its_share() {
+        let cache = DeliveryCache {
+            near_budget: 20_000,
+            ..DeliveryCache::new(1 << 20)
+        };
+        let text = |n: usize| "x".repeat(300 + 700 * (n % 7)) + &"{{name}}".repeat(n % 3);
+        let mut most = 0;
+        for n in 0..5000 {
+            let id = test_id();
+            let load = || async { Ok::<_, Infallible>(snippet(&text(n), CacheMode::Mutable)) };
+            let entry = cache.get_or_load(&id, load).await.unwrap();
+            cache.keep(&id, &entry);
+            if n % 5 == 0 {
+                cache.invalidate(&id).await;
+                assert!(cache.near(&id, |_| ()).is_none());
+            }
+            NEAR.with_borrow(|near| {
+                let held = near.slots.iter().flatten().map(|s| s.entry.weight());
+                assert_eq!(near.bytes, held.map(u64::from).sum::<u64>());
+                assert!(near.bytes <= cache.near_budget, "{} bytes", near.bytes);
+                most = most.max(near.bytes);
+            });
+        }
+        assert!(most > cache.near_budget / 4 * 3, "{most} bytes at most");
+    }
+
+    #[test]
+    fn an_entry_weighs_what_it_holds() {
+        let plain = snippet(&"x".repeat(10_000), CacheMode::Mutable).weight();
+        let filled = snippet(&"{{names}}{{other}} ".repeat(500), CacheMode::Mutable);
+        // Each place of 1,000 has two offsets.
+        let places = 1000 * 2 * size_of::<u32>();
+        assert!((10_400..10_600).contains(&plain), "{plain}");
+        assert!(filled.weight() as usize > filled.content.len() + places + 400);
     }
 
     #[tokio::test]
