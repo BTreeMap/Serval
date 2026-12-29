@@ -104,7 +104,9 @@ To protect browsers, every response has `X-Content-Type-Options: nosniff`, `Cont
 
 ## Storage
 
-Snippets and versions are append-only: each edit and each restore adds a version, and nothing is ever deleted. Versions with the same text share one stored copy, so the database grows with the amount of distinct text ever saved.
+Snippets and versions are append-only: every edit or restore that changes the text adds a version, and nothing is ever deleted. Versions with the same text share one stored copy, so the database grows with the amount of distinct text ever saved.
+
+An edit is committed before the API call returns. On SIGTERM, which `docker stop` sends, or SIGINT, Serval gives open requests three seconds to finish.
 
 ## Backup and recovery
 

@@ -11,7 +11,7 @@ use serval::config::Config;
 use serval::crypto;
 use serval::db::{self, Repository};
 use serval::state::{ControlState, DeliveryState};
-use serval::{api, delivery};
+use serval::{GRACE, api, delivery};
 
 /// High-performance snippet delivery and templating service.
 /// Version of this commit, `0.1.0-20261226-1a2b3c4`, set by CI. Without it, number alone.
@@ -123,13 +123,16 @@ async fn serve(config: Config, repo: Repository) -> Result<()> {
 
     tracing::info!(version = VERSION, "serval is listening");
 
-    let mut control_stopped = stopped.clone();
-    axum::serve(control_listener, control_app)
-        .with_graceful_shutdown(async move {
-            let _ = control_stopped.wait_for(|&stop| stop).await;
-        })
-        .await
-        .context("control plane server error")?;
+    let stopping = |mut stop: watch::Receiver<bool>| async move {
+        let _ = stop.wait_for(|&stop| stop).await;
+    };
+    let control_server = axum::serve(control_listener, control_app)
+        .with_graceful_shutdown(stopping(stopped.clone()));
+    // Request that never ends must not hold up a restart.
+    tokio::select! {
+        served = control_server => served.context("control plane server error")?,
+        () = async { stopping(stopped).await; tokio::time::sleep(GRACE).await } => {}
+    }
     tokio::task::spawn_blocking(move || {
         for worker in workers {
             let _ = worker.join();

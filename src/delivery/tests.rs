@@ -14,8 +14,7 @@ use crate::db::models::DeliveryRecord;
 
 struct Plane {
     addr: SocketAddr,
-    signer: IdSigner,
-    cache: DeliveryCache,
+    state: DeliveryState,
     stop: Option<oneshot::Sender<()>>,
     served: tokio::task::JoinHandle<()>,
 }
@@ -27,39 +26,36 @@ impl Plane {
             .acquire_timeout(Duration::from_millis(200))
             .connect_lazy("postgres://u:p@127.0.0.1:1/d")
             .unwrap();
-        let signer = IdSigner::new("delivery-test-secret-delivery-test-secret");
-        let cache = DeliveryCache::new(256 << 20);
         let state = DeliveryState {
             repo: Repository::new(pool),
-            cache: cache.clone(),
-            signer: signer.clone(),
+            cache: DeliveryCache::new(256 << 20),
+            signer: IdSigner::new("delivery-test-secret-delivery-test-secret"),
             loader: tokio::runtime::Handle::current(),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
-        let served = tokio::spawn(serve(listener, state, async {
+        let served = tokio::spawn(serve(listener, state.clone(), async {
             let _ = stopped.await;
         }));
         Self {
             addr,
-            signer,
-            cache,
+            state,
             stop: Some(stop),
             served,
         }
     }
 
     async fn route(&self, content: &str, content_type: &str) -> String {
-        let id = self.signer.random_id();
-        let hash = self.signer.content_id(content);
+        let id = self.state.signer.random_id();
+        let hash = self.state.signer.content_id(content);
         self.put(&id, content, content_type, CacheMode::Mutable, hash)
             .await;
         id
     }
 
     async fn version(&self, content: &str) -> String {
-        let id = self.signer.content_id(content);
+        let id = self.state.signer.content_id(content);
         self.put(
             &id,
             content,
@@ -85,9 +81,10 @@ impl Plane {
             cache_mode: mode,
             target_hash: hash,
         };
-        self.cache
+        self.state
+            .cache
             .get_or_load(&RouteId::parse(id).unwrap(), || async {
-                Ok::<_, Infallible>(CachedSnippet::new(record.clone(), &self.signer))
+                Ok::<_, Infallible>(CachedSnippet::new(record.clone(), &self.state.signer))
             })
             .await
             .unwrap();
@@ -386,7 +383,7 @@ async fn a_content_id_is_immutable_and_its_own_validator() {
     );
 
     // Not even cached.
-    let uncached = plane.signer.content_id("never loaded");
+    let uncached = plane.state.signer.content_id("never loaded");
     client
         .send(&format!(
             "GET /{uncached} HTTP/1.1\r\nIf-None-Match:  \"{uncached}\" \r\n\r\n"
@@ -467,7 +464,9 @@ async fn unknown_shapes_and_forged_ids_are_the_same_404() {
 async fn a_valid_id_that_cannot_be_loaded_is_a_500() {
     let plane = Plane::start().await;
     let mut client = plane.connect().await;
-    let response = client.get(&format!("/{}", plane.signer.random_id())).await;
+    let response = client
+        .get(&format!("/{}", plane.state.signer.random_id()))
+        .await;
     assert_eq!(response.status, 500);
     assert_hardened(&response);
 }
@@ -511,14 +510,23 @@ async fn refuses_and_closes_on_requests_it_does_not_serve() {
 async fn closes_when_the_client_asks_or_speaks_http_1_0() {
     let plane = Plane::start().await;
     let id = plane.route("x", "text/plain").await;
-    for request in [
-        format!("GET /{id} HTTP/1.1\r\nConnection: close\r\n\r\n"),
-        format!("GET /{id} HTTP/1.0\r\n\r\n"),
+    let etag = plane.connect().await.get(&format!("/{id}")).await;
+    let etag = etag.header("etag").unwrap();
+    for (request, answer) in [
+        (
+            format!("GET /{id} HTTP/1.1\r\nConnection: close\r\n\r\n"),
+            (200, "x"),
+        ),
+        (format!("GET /{id} HTTP/1.0\r\n\r\n"), (200, "x")),
+        (
+            format!("GET /{id} HTTP/1.0\r\nIf-None-Match: {etag}\r\n\r\n"),
+            (304, ""),
+        ),
     ] {
         let mut client = plane.connect().await;
         client.send(&request).await;
         let response = client.read(false).await;
-        assert_eq!((response.status, response.body.as_str()), (200, "x"));
+        assert_eq!((response.status, response.body.as_str()), answer);
         assert_eq!(response.header("connection"), Some("close"));
         assert!(client.closed().await);
     }
@@ -538,6 +546,110 @@ async fn shutdown_closes_idle_connections_and_returns() {
         .expect("serve must return once connections are closed")
         .unwrap();
     assert!(TcpStream::connect(plane.addr).await.is_err());
+}
+
+/// Client asks again and again, and reads later.
+#[tokio::test]
+async fn an_answer_waits_until_the_socket_takes_it() {
+    let plane = Plane::start().await;
+    let text = "x".repeat(5000);
+    let id = plane.route(&text, "text/plain").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let raw = format!("GET /{id} HTTP/1.1\r\n\r\n");
+    let Parsed::Complete(request, _) = http::parse(raw.as_bytes()) else {
+        panic!("a whole request");
+    };
+    let mut head = Vec::new();
+    // From now on thread has entry at hand, and tries to write at once.
+    respond(&stream, &plane.state, &request, &mut head, false)
+        .await
+        .unwrap();
+    let mut before = 0;
+    while tokio::time::timeout(Duration::from_millis(100), stream.writable())
+        .await
+        .is_ok()
+    {
+        for filler in [&[b'-'; 1 << 16][..], b"-"] {
+            while let Ok(taken) = stream.try_write(filler) {
+                before += taken;
+            }
+        }
+    }
+    let first = head.len() + text.len();
+    let mut read = vec![0; first + before + first];
+    let (answered, got) = tokio::join!(
+        respond(&stream, &plane.state, &request, &mut head, false),
+        client.read_exact(&mut read)
+    );
+    answered.unwrap();
+    got.unwrap();
+    let answer = &read[first + before..];
+    assert!(answer.starts_with(b"HTTP/1.1 200 OK\r\n") && answer.ends_with(text.as_bytes()));
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_inside_an_answer_takes_its_connection_with_it() {
+    let mut plane = Plane::start().await;
+    let id = plane.route(&"x".repeat(16 << 20), "text/plain").await;
+    let mut client = plane.connect().await;
+    client.send(&format!("GET /{id} HTTP/1.1\r\n\r\n")).await;
+    assert!(client.fill().await > 0);
+    drop(client);
+    plane.stop.take().unwrap().send(()).unwrap();
+    // Before patience with open connections ends.
+    tokio::time::timeout(crate::GRACE / 2, &mut plane.served)
+        .await
+        .expect("connection is still there")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_connection_in_use_stays_and_an_idle_one_ends() {
+    let plane = Plane::start().await;
+    let id = plane.route("x", "text/plain").await;
+    let mut client = plane.connect().await;
+    let end = Instant::now() + IDLE_TIMEOUT * 3 / 2;
+    while Instant::now() < end {
+        assert_eq!(client.get(&format!("/{id}")).await.body, "x");
+        tokio::time::sleep(IDLE_TIMEOUT / 20).await;
+    }
+    let last = Instant::now();
+    assert!(client.closed().await);
+    assert!(
+        last.elapsed() > IDLE_TIMEOUT * 3 / 4,
+        "{:?}",
+        last.elapsed()
+    );
+}
+
+/// Each byte is progress, but whole head has a time limit.
+#[tokio::test]
+async fn a_head_that_never_ends_is_cut_off() {
+    let plane = Plane::start().await;
+    let mut client = plane.connect().await;
+    let began = Instant::now();
+    client.send("GET / HTTP/1.1\r\nx: ").await;
+    let (mut reading, mut writing) = client.stream.split();
+    let mut byte = [0];
+    let closed = loop {
+        tokio::select! {
+            read = reading.read(&mut byte) => break read,
+            () = tokio::time::sleep(HEAD_TIMEOUT / 20) => {
+                let _ = writing.write_all(b"y").await;
+            }
+        }
+        assert!(began.elapsed() < IDLE_TIMEOUT * 3 / 4, "still open");
+    };
+    assert_eq!(closed.unwrap_or(0), 0);
+    assert!(
+        began.elapsed() > HEAD_TIMEOUT * 3 / 4,
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 #[test]
