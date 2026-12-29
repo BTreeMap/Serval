@@ -1680,42 +1680,32 @@ async fn identical_content_across_routes_shares_storage_but_stays_independent(po
     );
 }
 
+/// Client that heard no answer asks again.
 #[sqlx::test]
-async fn updating_to_identical_content_still_appends_history(pool: PgPool) {
+async fn the_same_text_again_adds_no_version(pool: PgPool) {
     let h = Harness::start(pool).await;
-    let created = h.create(json!({ "content": "same" })).await;
-    let id = created["id"].as_str().expect("id").to_owned();
+    let id = |created: Value| created["id"].as_str().unwrap().to_owned();
+    let same = id(h.create(json!({ "content": "same" })).await);
+    let newer = id(h.create(json!({ "content": "newer" })).await);
+    let hash = h.detail(&same).await["history"][0]["target_hash"].clone();
 
-    h.update(&id, "same").await;
+    h.update(&same, "same").await;
+    h.restore(&same, hash.as_str().unwrap()).await;
 
-    let detail = h.detail(&id).await;
+    let detail = h.detail(&same).await;
+    assert_eq!(detail["history_count"], 1);
+    assert_eq!(detail["history"][0]["target_hash"], hash);
+    let list = h.list(&[]).await;
     assert_eq!(
-        detail["history_count"].as_u64(),
-        Some(2),
-        "a content-identical update must still append a ledger row"
+        list["snippets"][0]["id"],
+        json!(newer),
+        "it stays in its place"
     );
-}
 
-#[sqlx::test]
-async fn restoring_current_version_still_appends_history(pool: PgPool) {
-    let h = Harness::start(pool).await;
-    let created = h.create(json!({ "content": "v0" })).await;
-    let id = created["id"].as_str().expect("id").to_owned();
-    let detail = h.detail(&id).await;
-    let current_hash = detail["history"][0]["target_hash"]
-        .as_str()
-        .expect("current hash")
-        .to_owned();
-
-    h.restore(&id, &current_hash).await;
-
-    let detail2 = h.detail(&id).await;
-    assert_eq!(
-        detail2["history_count"].as_u64(),
-        Some(2),
-        "restoring the current version must still append a ledger row"
-    );
-    assert_eq!(detail2["history"][0]["target_hash"], json!(current_hash));
+    h.update(&same, "other").await;
+    h.update(&same, "same").await;
+    let detail = h.detail(&same).await;
+    assert_eq!(detail["history_count"], 3, "back and forth are changes");
 }
 
 #[sqlx::test]
