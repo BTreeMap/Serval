@@ -79,7 +79,7 @@ A file name may follow the id, as in `/<id>/config.yaml`. Its extension then det
 | Status | Meaning |
 |---|---|
 | 200 | The rendered text, with a strong `ETag` |
-| 304 | `If-None-Match` matches the current state |
+| 304 | `If-None-Match` names the current state, also as a weak tag or in a list |
 | 400 | The request has a body or is not valid HTTP/1.1 |
 | 404 | The id is unknown or its signature is invalid |
 | 405 | A method other than `GET` and `HEAD` |

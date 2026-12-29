@@ -80,18 +80,13 @@ impl IdSigner {
         self.assemble(prefix)
     }
 
-    #[must_use]
-    pub fn etag(&self, target_hash: &str, raw_query: &[u8]) -> String {
-        String::from_utf8(self.etag_bytes(target_hash, raw_query).to_vec())
-            .expect("ETag bytes are ASCII")
-    }
-
+    /// Of text, by its content id, and its type. Of what a query makes of that, by its tag and query.
     /// Array, not `String`: hot path allocates nothing.
     #[must_use]
-    pub fn etag_bytes(&self, target_hash: &str, raw_query: &[u8]) -> [u8; ETAG_HEADER_LEN] {
+    pub fn etag(&self, of: &[u8], and: &[u8]) -> [u8; ETAG_HEADER_LEN] {
         let mut hasher = blake3::Hasher::new_keyed(&self.etag_key);
-        hasher.update(target_hash.as_bytes());
-        hasher.update(raw_query);
+        hasher.update(of);
+        hasher.update(and);
         let tag = hasher.finalize();
         let mut etag = [0u8; ETAG_HEADER_LEN];
         etag[0] = b'"';
@@ -139,6 +134,7 @@ impl IdSigner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     const SECRET: &str = "test-deployment-secret-please-change";
 
@@ -249,56 +245,23 @@ mod tests {
     }
 
     #[test]
-    fn etag_is_deterministic() {
+    fn a_tag_stands_for_one_answer_and_does_not_tell_its_text() {
         let s = signer();
-        let hash = s.content_id("payload");
-        assert_eq!(s.etag(&hash, b"port=8080"), s.etag(&hash, b"port=8080"));
-    }
-
-    #[test]
-    fn etag_differs_by_query() {
-        let s = signer();
-        let hash = s.content_id("payload");
-        assert_ne!(s.etag(&hash, b"port=8080"), s.etag(&hash, b"port=9090"));
-    }
-
-    #[test]
-    fn etag_differs_by_hash() {
-        let s = signer();
-        let h1 = s.content_id("v1");
-        let h2 = s.content_id("v2");
-        assert_ne!(s.etag(&h1, b""), s.etag(&h2, b""));
-    }
-
-    #[test]
-    fn etag_is_double_quoted_string() {
-        let s = signer();
-        let hash = s.content_id("payload");
-        let tag = s.etag(&hash, b"");
-        assert!(
-            tag.starts_with('"') && tag.ends_with('"'),
-            "ETag must be double-quoted: {tag}"
-        );
-    }
-
-    #[test]
-    fn etag_bytes_match_string_api() {
-        let s = signer();
-        let hash = s.content_id("payload");
-        let bytes = s.etag_bytes(&hash, b"port=8080");
-        assert_eq!(bytes.len(), ETAG_HEADER_LEN);
-        assert_eq!(
-            std::str::from_utf8(&bytes).unwrap(),
-            s.etag(&hash, b"port=8080")
-        );
-    }
-
-    #[test]
-    fn etag_does_not_equal_content_id() {
-        let s = signer();
-        let hash = s.content_id("payload");
-        let tag_inner = s.etag(&hash, b"").trim_matches('"').to_owned();
-        assert_ne!(tag_inner, hash, "ETag inner must not equal the content id");
+        let (one, two) = (s.content_id("one"), s.content_id("two"));
+        let plain = s.etag(one.as_bytes(), b"text/plain");
+        let tags = [
+            plain,
+            s.etag(one.as_bytes(), b"application/json"),
+            s.etag(two.as_bytes(), b"text/plain"),
+            s.etag(&plain, b"port=8080"),
+            s.etag(&plain, b"port=9090"),
+        ];
+        assert_eq!(HashSet::from(tags).len(), tags.len());
+        assert_eq!(plain, s.etag(one.as_bytes(), b"text/plain"));
+        for tag in tags {
+            let tag = std::str::from_utf8(&tag).unwrap();
+            assert!(tag.starts_with('"') && tag.ends_with('"') && !tag.contains(&one));
+        }
     }
 
     #[test]

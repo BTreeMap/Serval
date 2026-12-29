@@ -71,17 +71,34 @@ pub(super) enum Tag<'a> {
 }
 
 impl Tag<'_> {
+    /// Whether `If-None-Match` names it. Proxy that compresses makes tag a weak one, and client may hold several versions.
     pub(super) fn matches(self, value: &[u8]) -> bool {
-        let value = value.trim_ascii();
+        // One tag as this server gave it: usual case, so no loop.
+        self.is(value.trim_ascii())
+            || value.len() > self.len()
+                && value.split(|&b| b == b',').any(|tag| {
+                    let tag = tag.trim_ascii();
+                    self.is(tag.strip_prefix(b"W/").unwrap_or(tag))
+                })
+    }
+
+    fn len(self) -> usize {
+        match self {
+            Tag::Id(_) => ID_LEN + 2,
+            Tag::Hash(_) => ETAG_HEADER_LEN,
+        }
+    }
+
+    fn is(self, tag: &[u8]) -> bool {
         match self {
             Tag::Id(id) => {
-                value.len() == ID_LEN + 2
-                    && value[0] == b'"'
-                    && value[ID_LEN + 1] == b'"'
-                    && <&[u8; ID_LEN]>::try_from(&value[1..=ID_LEN]).is_ok_and(|inner| inner == id)
+                tag.len() == ID_LEN + 2
+                    && tag[0] == b'"'
+                    && tag[ID_LEN + 1] == b'"'
+                    && <&[u8; ID_LEN]>::try_from(&tag[1..=ID_LEN]).is_ok_and(|inner| inner == id)
             }
             Tag::Hash(hash) => {
-                <&[u8; ETAG_HEADER_LEN]>::try_from(value).is_ok_and(|given| given == hash)
+                <&[u8; ETAG_HEADER_LEN]>::try_from(tag).is_ok_and(|given| given == hash)
             }
         }
     }
@@ -272,6 +289,39 @@ mod tests {
         assert_eq!(request.if_none_match, Some(&b"\"t\""[..]));
         assert!(!request.head_only && request.keep_alive);
         assert!(complete("HEAD / HTTP/1.1\r\n\r\n").head_only);
+    }
+
+    #[test]
+    fn a_tag_is_found_weak_strong_and_among_others() {
+        let id = [b'a'; ID_LEN];
+        let mut hash = [b'h'; ETAG_HEADER_LEN];
+        (hash[0], hash[ETAG_HEADER_LEN - 1]) = (b'"', b'"');
+        let quoted = format!("\"{}\"", "a".repeat(ID_LEN));
+        for (tag, mine) in [
+            (Tag::Id(&id), quoted.as_str()),
+            (Tag::Hash(&hash), std::str::from_utf8(&hash).unwrap()),
+        ] {
+            for value in [
+                mine.to_owned(),
+                format!(" {mine}\t"),
+                format!("W/{mine}"),
+                format!("\"x\", {mine}"),
+                format!("W/\"x\",W/{mine} ,\"y\""),
+            ] {
+                assert!(tag.matches(value.as_bytes()), "{value}");
+            }
+            let bare = mine.trim_matches('"');
+            for value in [
+                "",
+                "*",
+                "\"x\"",
+                bare,
+                &format!("w/{mine}"),
+                &format!("\"x{mine}"),
+            ] {
+                assert!(!tag.matches(value.as_bytes()), "{value}");
+            }
+        }
     }
 
     #[test]

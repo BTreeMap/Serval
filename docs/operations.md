@@ -91,7 +91,7 @@ In exchange, every URL depends on the secret. If `SERVAL_SERVER_SECRET` is lost 
 
 | URL | `Cache-Control` | `ETag` changes with |
 |---|---|---|
-| Snippet | `no-cache` | The version, and the query string if it fills a placeholder |
+| Snippet | `no-cache` | The version, the content type, and the query string if the text has a placeholder |
 | Version | `public, max-age=31536000, immutable` | Nothing |
 
 A CDN may store a snippet but has to revalidate it on every request, which Serval answers with 304 and no body as long as nothing has changed. An edit is thus visible through a CDN at once, at the cost of one round trip to Serval per request. A version never changes, and can be cached for a year without revalidation.

@@ -282,15 +282,13 @@ struct Reply<'r> {
 
 impl<'r> Reply<'r> {
     fn prepare(&mut self, state: &DeliveryState, ask: &Ask<'r>, snippet: &CachedSnippet) {
-        // Without placeholder query changes nothing: tag from load holds.
+        // Without placeholder query changes nothing: tag from load stands.
         let rendered = !ask.query.is_empty() && !snippet.template.is_static();
         let keyed;
         let etag = match snippet.cache_mode {
             CacheMode::Immutable => Tag::Id(ask.id.as_bytes()),
             CacheMode::Mutable if rendered => {
-                keyed = state
-                    .signer
-                    .etag_bytes(&snippet.target_hash, ask.query.as_bytes());
+                keyed = state.signer.etag(&snippet.etag, ask.query.as_bytes());
                 Tag::Hash(&keyed)
             }
             CacheMode::Mutable => Tag::Hash(&snippet.etag),

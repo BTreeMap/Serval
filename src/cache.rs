@@ -21,7 +21,7 @@ pub struct CachedSnippet {
     pub template: Template,
     pub content_type: HeaderValue,
     pub cache_mode: CacheMode,
-    pub target_hash: Box<str>,
+    /// Before query fills a placeholder.
     pub etag: [u8; ETAG_HEADER_LEN],
     /// Write epoch when its load began.
     stamp: u64,
@@ -43,13 +43,13 @@ impl CachedSnippet {
     /// Work that no request changes is done here, once.
     #[must_use]
     pub fn new(record: DeliveryRecord, signer: &IdSigner) -> Self {
+        let content_type = content_type_header(&record.content_type);
         Self {
             template: Template::compile(&record.content),
-            etag: signer.etag_bytes(&record.target_hash, b""),
+            etag: signer.etag(record.target_hash.as_bytes(), content_type.as_bytes()),
             content: record.content.into_boxed_str(),
-            content_type: content_type_header(&record.content_type),
+            content_type,
             cache_mode: record.cache_mode,
-            target_hash: record.target_hash.into_boxed_str(),
             stamp: 0,
         }
     }
