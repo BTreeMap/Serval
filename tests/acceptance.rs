@@ -89,6 +89,11 @@ impl Harness {
         resp.json().await.expect("create json")
     }
 
+    async fn versions(&self, id: &str) -> i64 {
+        let page = self.repo.fetch_route_detail_page(&route(id), 1).await;
+        page.unwrap().unwrap().history_count
+    }
+
     async fn update(&self, id: &str, content: &str) {
         let resp = self
             .client
@@ -521,7 +526,7 @@ async fn an_edit_whose_client_left_is_served(pool: PgPool) {
         .await;
     assert!(gone.is_err_and(|error| error.is_timeout()));
 
-    while h.repo.history_count(&route(&id)).await.unwrap() < 2 {
+    while h.versions(&id).await < 2 {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // Eviction follows commit.
@@ -1577,7 +1582,7 @@ async fn an_edit_is_saved_whole_or_not_at_all(pool: PgPool) {
         .expect("update request");
     let edited: Value = resp.json().await.expect("update json");
     assert_eq!(edited["title"], "first edit");
-    assert_eq!(h.repo.history_count(&route(&id)).await.unwrap(), 2);
+    assert_eq!(h.versions(&id).await, 2);
     assert_eq!(h.deliver(&id).await.0, "v1");
 }
 

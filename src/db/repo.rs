@@ -78,31 +78,17 @@ impl Repository {
         Self { pool }
     }
 
-    /// False: id is taken, nothing was written.
-    pub async fn create_route(&self, params: CreateRoute<'_>) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-
+    /// One statement: all is saved or nothing.
+    pub async fn create_route(&self, params: CreateRoute<'_>) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO content_blocks (hash_id, content) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        )
-        .bind(params.hash.as_str())
-        .bind(params.content)
-        .execute(&mut *tx)
-        .await?;
-
-        let history_id = sqlx::query_scalar::<_, i64>(
-            r"
-            WITH inserted_route AS (
+            "WITH route AS (
                 INSERT INTO routes (id, target_hash, content_type, title, description, owner_id)
                 VALUES ($1, $2, $3, $4, $5, $6)
-                ON CONFLICT (id) DO NOTHING
-                RETURNING id
+            ), block AS (
+                INSERT INTO content_blocks (hash_id, content) VALUES ($2, $8)
+                ON CONFLICT DO NOTHING
             )
-            INSERT INTO pointer_history (route_id, target_hash, editor_id)
-            SELECT id, $2, $7
-            FROM inserted_route
-            RETURNING id
-            ",
+            INSERT INTO pointer_history (route_id, target_hash, editor_id) VALUES ($1, $2, $7)",
         )
         .bind(params.id.as_str())
         .bind(params.hash.as_str())
@@ -111,16 +97,10 @@ impl Repository {
         .bind(params.description)
         .bind(params.owner_id)
         .bind(params.editor_id)
-        .fetch_optional(&mut *tx)
+        .bind(params.content)
+        .execute(&self.pool)
         .await?;
-
-        if history_id.is_none() {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-
-        tx.commit().await?;
-        Ok(true)
+        Ok(())
     }
 
     /// One statement: all is saved or nothing. Only other text adds a version: client may ask again when it heard no answer.
@@ -211,15 +191,6 @@ impl Repository {
                 target_hash,
             }
         }))
-    }
-
-    pub async fn history_count(&self, id: &RouteId) -> Result<i64, sqlx::Error> {
-        let (count,) =
-            sqlx::query_as::<_, (i64,)>("SELECT COUNT(*) FROM pointer_history WHERE route_id = $1")
-                .bind(id.as_str())
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(count)
     }
 
     pub async fn is_admin(&self, id: &str) -> Result<bool, sqlx::Error> {
@@ -437,47 +408,29 @@ impl Repository {
             .collect())
     }
 
-    /// Newest first. `after`, `fetch_limit`: as [`Self::list_routes`].
+    /// Older than `after`, newest first. First page comes with [`Self::fetch_route_detail_page`].
     pub async fn list_history_page(
         &self,
         id: &RouteId,
-        after: Option<(chrono::DateTime<chrono::Utc>, i64)>,
+        (changed_at, after): (chrono::DateTime<chrono::Utc>, i64),
         fetch_limit: i64,
     ) -> Result<Vec<HistoryEntry>, sqlx::Error> {
-        type Row = (i64, String, String, chrono::DateTime<chrono::Utc>);
-
-        let rows = if let Some((after_changed_at, after_id)) = after {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT id, target_hash, editor_id, changed_at
-                FROM pointer_history
-                WHERE route_id = $1
-                  AND (changed_at, id) < ($2, $3)
-                ORDER BY changed_at DESC, id DESC
-                LIMIT $4
-                ",
-            )
-            .bind(id.as_str())
-            .bind(after_changed_at)
-            .bind(after_id)
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT id, target_hash, editor_id, changed_at
-                FROM pointer_history
-                WHERE route_id = $1
-                ORDER BY changed_at DESC, id DESC
-                LIMIT $2
-                ",
-            )
-            .bind(id.as_str())
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        };
+        let rows = sqlx::query_as::<_, (i64, String, String, chrono::DateTime<chrono::Utc>)>(
+            r"
+            SELECT id, target_hash, editor_id, changed_at
+            FROM pointer_history
+            WHERE route_id = $1
+              AND (changed_at, id) < ($2, $3)
+            ORDER BY changed_at DESC, id DESC
+            LIMIT $4
+            ",
+        )
+        .bind(id.as_str())
+        .bind(changed_at)
+        .bind(after)
+        .bind(fetch_limit)
+        .fetch_all(&self.pool)
+        .await?;
 
         Ok(rows
             .into_iter()

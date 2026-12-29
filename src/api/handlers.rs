@@ -251,7 +251,7 @@ pub async fn create_snippet(
     let hash = ContentHash::from_signed(state.signer.content_id(&req.content));
     let id = RouteId::from_signed(state.signer.random_id());
 
-    let inserted = state
+    state
         .repo
         .create_route(CreateRoute {
             id,
@@ -264,11 +264,6 @@ pub async fn create_snippet(
             editor_id: &caller.user_id,
         })
         .await?;
-
-    if !inserted {
-        // Random ids collided. Client can retry.
-        return Err(ApiError::Conflict("Could not create.".to_owned()));
-    }
 
     state.cache.invalidate(&id).await;
 
@@ -400,41 +395,34 @@ pub async fn get_snippet(
 }
 
 pub async fn get_snippet_history(
-    State(state): State<ControlState>,
+    state: State<ControlState>,
     caller: Caller,
-    Path(raw_id): Path<String>,
-    Query(query): Query<PageQuery>,
+    id: Path<String>,
+    query: Query<PageQuery>,
 ) -> Result<Json<HistoryPageResponse>, ApiError> {
-    let id = RouteId::parse(&raw_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let route = RouteId::parse(&id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let limit = PageLimit::of(query.parsed_limit()?);
-    let cursor = HistoryCursor::parse(query.cursor.as_deref(), &state.signer)?;
-
-    let meta = state
-        .repo
-        .fetch_route_meta(&id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-
-    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
-
-    // Cursor carries total from first page, else version numbers shift when ledger grows.
-    let (after, snapshot_total, loaded_count_before) = match cursor {
-        Some(c) => (Some((c.changed_at, c.id)), c.snapshot_total, c.loaded_count),
-        None => (None, state.repo.history_count(&id).await?, 0),
+    let Some(cursor) = HistoryCursor::parse(query.cursor.as_deref(), &state.signer)? else {
+        let Json(snippet) = get_snippet(state, caller, id, query).await?;
+        return Ok(Json(HistoryPageResponse {
+            history: snippet.history,
+            next_cursor: snippet.history_next_cursor,
+            limit: snippet.history_limit,
+        }));
     };
 
+    let meta = state.repo.fetch_route_meta(&route).await?;
+    let meta = meta.ok_or(ApiError::NotFound)?;
+    authorize(&state, &caller, meta.owner_id.as_deref()).await?;
+
+    let after = (cursor.changed_at, cursor.id);
     let rows = state
         .repo
-        .list_history_page(&id, after, limit.as_i64() + 1)
+        .list_history_page(&route, after, limit.as_i64() + 1)
         .await?;
-    let (history, next_cursor) = build_history_page(
-        rows,
-        limit,
-        snapshot_total,
-        loaded_count_before,
-        &state.signer,
-    );
-
+    // Cursor carries total from first page, else version numbers shift when ledger grows.
+    let (total, loaded) = (cursor.snapshot_total, cursor.loaded_count);
+    let (history, next_cursor) = build_history_page(rows, limit, total, loaded, &state.signer);
     Ok(Json(HistoryPageResponse {
         history,
         next_cursor,
