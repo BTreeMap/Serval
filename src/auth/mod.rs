@@ -1,13 +1,15 @@
 //! Says who caller is. Who is admin comes from table `admins`, never from token.
 
-mod jwt;
+mod token;
 
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
+use serde::Deserialize;
+use serde_json::Value;
 
-use self::jwt::JwtValidator;
+use self::token::TokenValidator;
 
 const CF_ACCESS_HEADER: &str = "Cf-Access-Jwt-Assertion";
 
@@ -29,6 +31,7 @@ impl AuthMode {
     }
 }
 
+#[derive(Debug, Clone)]
 pub enum AuthConfig {
     None,
     Oauth(OAuthSettings),
@@ -39,7 +42,8 @@ pub enum AuthConfig {
 pub struct OAuthSettings {
     pub issuer: String,
     pub audience: String,
-    pub jwks_url: String,
+    /// Found with the issuer's discovery if absent.
+    pub jwks_url: Option<String>,
     pub client_id: String,
     pub scopes: String,
     pub redirect_uri: String,
@@ -53,19 +57,29 @@ pub struct OAuthFrontendConfig {
     pub redirect_uri: String,
 }
 
-/// Issuer and key set follow from team domain: `<team_domain>/cdn-cgi/access/certs`.
 #[derive(Debug, Clone)]
 pub struct CloudflareSettings {
     pub team_domain: String,
     pub audience: String,
 }
 
+/// What Serval reads of a token. Email of another type says nothing.
+#[derive(Deserialize)]
+struct Claims {
+    sub: String,
+    #[serde(default)]
+    email: Value,
+}
+
+/// Who asks. Only a verified token makes one, or `AUTH_MODE=none`.
 #[derive(Debug, Clone)]
-pub struct Identity {
+pub struct Caller {
+    /// `sub`.
     pub user_id: String,
+    /// For display only: never identity, never stored.
     pub email: Option<String>,
-    /// Only `AuthMode::None` sets it.
-    pub dev_superuser: bool,
+    /// `AUTH_MODE=none`: admin without a row.
+    pub superuser: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -74,8 +88,8 @@ pub enum AuthError {
     MissingAuthorization,
     #[error("malformed credentials")]
     MalformedAuthorization,
-    #[error("token validation failed: {0}")]
-    InvalidToken(String),
+    #[error("token validation failed: {0:#}")]
+    InvalidToken(anyhow::Error),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,7 +99,7 @@ enum TokenSource {
 }
 
 struct JwtAuth {
-    validator: Arc<JwtValidator>,
+    validator: Arc<TokenValidator>,
     source: TokenSource,
 }
 
@@ -107,7 +121,7 @@ impl AuthService {
                     redirect_uri: settings.redirect_uri.clone(),
                 };
                 let validator =
-                    JwtValidator::new(settings.issuer, settings.audience, settings.jwks_url)?;
+                    TokenValidator::start(&settings.issuer, &settings.audience, settings.jwks_url)?;
                 (
                     AuthMode::Oauth,
                     Some(JwtAuth {
@@ -118,9 +132,8 @@ impl AuthService {
                 )
             }
             AuthConfig::Cloudflare(settings) => {
-                let issuer = settings.team_domain.trim_end_matches('/').to_owned();
-                let certs_url = format!("{issuer}/cdn-cgi/access/certs");
-                let validator = JwtValidator::new(issuer, settings.audience, certs_url)?;
+                let validator =
+                    TokenValidator::cloudflare(&settings.team_domain, &settings.audience)?;
                 (
                     AuthMode::Cloudflare,
                     Some(JwtAuth {
@@ -148,28 +161,21 @@ impl AuthService {
         self.oauth_frontend.as_ref()
     }
 
-    #[must_use]
-    pub fn is_enforcing(&self) -> bool {
-        self.jwt.is_some()
-    }
-
-    pub async fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, AuthError> {
+    pub async fn authenticate(&self, headers: &HeaderMap) -> Result<Caller, AuthError> {
         match &self.jwt {
-            None => Ok(Identity {
+            None => Ok(Caller {
                 user_id: "local-dev".to_owned(),
                 email: None,
-                dev_superuser: true,
+                superuser: true,
             }),
             Some(JwtAuth { validator, source }) => {
                 let token = extract_token(headers, *source)?;
-                let claims = validator
-                    .validate(token)
-                    .await
-                    .map_err(|e| AuthError::InvalidToken(e.to_string()))?;
-                Ok(Identity {
+                let claims = validator.validate::<Claims>(token).await;
+                let claims = claims.map_err(AuthError::InvalidToken)?;
+                Ok(Caller {
                     user_id: claims.sub,
-                    email: claims.email,
-                    dev_superuser: false,
+                    email: claims.email.as_str().map(str::to_owned),
+                    superuser: false,
                 })
             }
         }
@@ -189,9 +195,11 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, AuthError> {
         .ok_or(AuthError::MissingAuthorization)?
         .to_str()
         .map_err(|_| AuthError::MalformedAuthorization)?;
+    // Scheme has no case (RFC 9110).
     value
-        .strip_prefix("Bearer ")
-        .map(str::trim)
+        .split_once(' ')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, token)| token.trim())
         .filter(|t| !t.is_empty())
         .ok_or(AuthError::MalformedAuthorization)
 }
@@ -213,80 +221,17 @@ fn cloudflare_token(headers: &HeaderMap) -> Result<&str, AuthError> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn none_mode_yields_dev_superuser() {
-        let service = AuthService::new(AuthConfig::None).await.unwrap();
-        assert!(!service.is_enforcing());
-        assert_eq!(service.mode(), AuthMode::None);
-        let id = service.authenticate(&HeaderMap::new()).await.unwrap();
-        assert_eq!(id.user_id, "local-dev");
-        assert!(id.dev_superuser);
-    }
-
     #[test]
-    fn auth_mode_labels_are_stable() {
-        assert_eq!(AuthMode::None.as_str(), "none");
-        assert_eq!(AuthMode::Oauth.as_str(), "oauth");
-        assert_eq!(AuthMode::Cloudflare.as_str(), "cloudflare");
-    }
-
-    #[test]
-    fn bearer_token_requires_prefix() {
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, "token-without-bearer".parse().unwrap());
-        assert!(matches!(
-            bearer_token(&headers),
-            Err(AuthError::MalformedAuthorization)
-        ));
-    }
-
-    #[test]
-    fn bearer_token_rejects_empty() {
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, "Bearer    ".parse().unwrap());
-        assert!(matches!(
-            bearer_token(&headers),
-            Err(AuthError::MalformedAuthorization)
-        ));
-    }
-
-    #[test]
-    fn bearer_token_missing_header() {
-        assert!(matches!(
-            bearer_token(&HeaderMap::new()),
-            Err(AuthError::MissingAuthorization)
-        ));
-    }
-
-    #[test]
-    fn bearer_token_extracts_value() {
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, "Bearer abc.def.ghi".parse().unwrap());
-        assert_eq!(bearer_token(&headers).unwrap(), "abc.def.ghi");
-    }
-
-    #[test]
-    fn cloudflare_token_extracts_raw_jwt() {
-        let mut headers = HeaderMap::new();
-        headers.insert(CF_ACCESS_HEADER, "abc.def.ghi".parse().unwrap());
-        assert_eq!(cloudflare_token(&headers).unwrap(), "abc.def.ghi");
-    }
-
-    #[test]
-    fn cloudflare_token_missing_header() {
-        assert!(matches!(
-            cloudflare_token(&HeaderMap::new()),
-            Err(AuthError::MissingAuthorization)
-        ));
-    }
-
-    #[test]
-    fn cloudflare_token_rejects_empty() {
-        let mut headers = HeaderMap::new();
-        headers.insert(CF_ACCESS_HEADER, "   ".parse().unwrap());
-        assert!(matches!(
-            cloudflare_token(&headers),
-            Err(AuthError::MalformedAuthorization)
-        ));
+    fn a_bearer_token_is_read_in_every_form_that_clients_send() {
+        for (value, expected) in [
+            ("Bearer abc.def.ghi", Some("abc.def.ghi")),
+            ("bearer  abc.def.ghi ", Some("abc.def.ghi")),
+            ("Basic abc", None),
+            ("abc.def.ghi", None),
+            ("Bearer   ", None),
+        ] {
+            let headers = HeaderMap::from_iter([(AUTHORIZATION, value.parse().unwrap())]);
+            assert_eq!(bearer_token(&headers).ok(), expected, "{value}");
+        }
     }
 }

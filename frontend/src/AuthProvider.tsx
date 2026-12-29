@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { answers } from "noiseless";
-import { api, setAuthToken, setDataPlaneUrl } from "./api";
+import { api, setDataPlaneUrl } from "./api";
 import { AuthContext, type AuthState, type Session } from "./auth-context";
+import { statusOf } from "./lib/errors";
 import { beginAuthorizationFlow, completeAuthorizationFlow, selectBearerToken } from "./oidc";
-
-const TOKEN_KEY = "serval.token";
+import { clearToken, writeToken } from "./token";
 
 const EMPTY_SESSION: Session = Object.freeze({ me: null, mode: null, oauthConfig: null });
-
-// Token of last sign-in, on every request from start.
-setAuthToken(localStorage.getItem(TOKEN_KEY));
 
 /**
  * One probe answers all: with `AUTH_MODE=none` or behind Cloudflare Access it needs no token.
@@ -25,11 +22,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useEffect(() => {
         const controller = new AbortController();
         const { signal } = controller;
-        // Failing `/api/me` = signed out, no error.
         void Promise.all([
             api.authInfo(signal).catch(() => null),
-            api.me(signal).catch(() => null),
-        ]).then(([info, identity]) => {
+            api.me(signal).catch((error: unknown) => (statusOf(error) === 401 ? null : undefined)),
+        ]).then(([info, me]) => {
             if (signal.aborted) {
                 return;
             }
@@ -39,7 +35,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setSettled((prev) => ({
                 epoch,
                 session: {
-                    me: identity,
+                    me,
                     // Failed `authInfo` keeps what is known.
                     mode: info ? info.mode : (prev?.session.mode ?? null),
                     oauthConfig: info
@@ -68,8 +64,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const login = useCallback(
         async (token: string) => {
-            localStorage.setItem(TOKEN_KEY, token);
-            setAuthToken(token);
+            writeToken(token);
+            answers.forget();
             await probe();
         },
         [probe],
@@ -94,19 +90,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (!oauthConfig) {
                 throw new Error("OAuth is not configured");
             }
-            const tokenResponse = await completeAuthorizationFlow({
+            const { tokens, place } = await completeAuthorizationFlow({
                 code,
                 state,
                 config: oauthConfig,
             });
-            await login(selectBearerToken(tokenResponse));
+            await login(selectBearerToken(tokens));
+            return place;
         },
         [login, oauthConfig],
     );
 
     const signOut = useCallback(() => {
-        localStorage.removeItem(TOKEN_KEY);
-        setAuthToken(null);
+        clearToken();
         answers.forget();
         setSettled((prev) =>
             prev === null ? prev : { ...prev, session: { ...prev.session, me: null } },

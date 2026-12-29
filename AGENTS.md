@@ -27,7 +27,7 @@ Live deployments exist.
 
 Nothing is overwritten, nothing deleted: every version stays reachable.
 - `content_blocks` write-once: `INSERT ... ON CONFLICT DO NOTHING`. Never `UPDATE`, never `DELETE`.
-- `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. Each content `PATCH` and each restore appends one row, also when content is identical to current. Metadata change (`content_type`, `title`, `description`) appends no row.
+- `pointer_history` append-only, never pruned, no retention cap. Create writes version 1. `PATCH` or restore that changes text appends one row; same text or metadata (`content_type`, `title`, `description`) alone appends none: client that heard no answer asks again.
 - Nothing deletes routes, blocks or history rows.
 - Every snippet = editable row in `routes`. No immutable snippet kind. Content id addresses one version; it is not a row in `routes`.
 - `PATCH` checks every field first, then saves all in one statement (`Repository::update_route`): refused edit saves nothing.
@@ -64,8 +64,9 @@ Public side reads, never writes, and never guesses:
 - File name extension picks response MIME (`mime_guess`), else stored `content_type`. Never affects id.
 
 Identity comes from verifier alone, and only verifier builds its type:
-- `Caller` extractor (`api/extract.rs`) = only source of identity in handlers: validates token, asks no database. Identity = `sub` alone. Users are not stored; table `admins` names admins, only CLI writes it. Admin never comes from token claim. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. `AUTH_MODE=none`: user `local-dev`, always admin.
-- Tokens: `kid` required; signature, `iss`, `aud`, `exp` checked, all required, since `jsonwebtoken` alone lets missing claim pass. Key types `RSA` and `oct`. Key set renewed in background, old keys stay if that fails; unknown `kid` = at most one fetch in 30 s, in task that client cannot cancel. Provider outage never stops start, never makes known key wait: provider's trouble must not lock out who holds good token.
+- `Caller` (`auth/mod.rs`, extracted in `api/extract.rs`) = only source of identity in handlers: validates token, asks no database. Identity = `sub` alone. Users are not stored; table `admins` names admins, only CLI writes it. Admin never comes from token claim. `email` claim goes from token to `/api/me` for display: no query, no log, never stored. `AUTH_MODE=none`: user `local-dev`, always admin.
+- `oauth`: Bearer JWT. `cloudflare`: `Cf-Access-Jwt-Assertion`. Both: one `TokenValidator` (`auth/token.rs`), RSA keys only: signature, `iss`, `aud`, `exp`, `sub`, all required, since `jsonwebtoken` alone lets missing claim pass.
+- Key set: renewed in background, old keys stay if that fails, unknown key id = at most one fetch in 30 s, in task that client cannot cancel. Provider outage never stops start, never makes known key wait: provider's trouble must not lock out who holds good token.
 - `RouteId`, `ContentHash` validate in `parse` at boundary; `PageLimit::of` brings any limit into 1..=50. `from_signed` only for signer output. `Repository` holds no key: caller computes ids with `IdSigner`.
 
 Every read and write says who may:
@@ -83,10 +84,11 @@ Nothing leaks, and nothing outside gets more than it needs:
 
 - Freshness = invalidation only. Every Control Plane write that changes what an id serves awaits `cache.invalidate(&id)` before it responds: create, `PATCH`, restore. No TTL, no staleness window, no background refresh.
 - `PATCH`, restore: evict after an error too, edit may be saved; run save and eviction inside `api::finish`, because Axum drops handler when client leaves.
+- Last edit = last one to get row's lock: `next_version!` (`db/repo.rs`) compares and dates under that lock. `now()` alone = when transaction began: links would serve one text while list of versions names other as newest.
 - Load that began before a write must not outlive it. `invalidate` advances id's write epoch, then evicts. Entry carries epoch at which its load began; `near` and `get_or_load` reject entry older than writes caller must observe. Entries enter moka and worker's slots (`keep`) only through `get_or_load`.
 - Every read of an entry checks epoch. No path may hand out entry on identity of id alone.
 - Both planes share one `DeliveryCache` handle in one process (`main.rs`). Split planes or run replicas = stale reads. Cross-process invalidation is out of scope.
-- Copies outside server: live route sends `Cache-Control: no-cache`, ETag = keyed BLAKE3 over `target_hash ‖ raw query` when query fills a placeholder, else over `target_hash` alone. Content id never changes, so `public, max-age=31536000, immutable`, ETag = `"<id>"`. Every `200` carries strong ETag.
+- Copies outside server: live route sends `Cache-Control: no-cache`, ETag = keyed BLAKE3 over all that answer depends on: `target_hash ‖ content_type`, then that tag `‖ raw query` when text has a placeholder. Content id never changes, so `public, max-age=31536000, immutable`, ETag = `"<id>"`. Every `200` carries strong ETag.
 
 ## 4. Every claim is checked
 
@@ -100,11 +102,15 @@ Nothing leaks, and nothing outside gets more than it needs:
 
 Here:
 - Rust errors: `thiserror` types, `anyhow` at boundary.
+- `docs/operations.md` names every setting and its default: unit test of `src/config.rs` sets each to its default, and to nothing, and expects no difference.
+- Whoever made a change is no witness of it. `e2e/`: browsers use released binary, and judge (`e2e/judge.mjs`) hears every request, holds each answer against docs, asks server itself after each change, reads texts on public port, and does all that again after restart. Rule in docs changes = rule in judge changes, from docs, never from code.
+- Defect that a person can meet = flow in `e2e/`. Random use (`e2e/random.test.mjs`) finds what no flow thought of: it prints its seed, `SEED=` repeats its choices.
 - Wire behavior of Data Plane (framing, refusals, keep-alive, shutdown): `src/delivery/tests.rs`, real sockets, filled cache, no database.
-- Behavior change needs test in `tests/acceptance.rs`: real PostgreSQL, both planes over HTTP. `#[sqlx::test]` gives each test a migrated database of its own (`DATABASE_URL` user must be allowed to create databases). CI runs oldest supported major.
+- Behavior of API needs test in `tests/acceptance.rs`: real PostgreSQL, both planes over HTTP. `#[sqlx::test]` gives each test a migrated database of its own (`DATABASE_URL` user must be allowed to create databases). CI runs oldest supported major.
 - Must stay green whatever else changes: `cross_thread_invalidation`, `tolerant_rendering`, `content_addressed_delivery`, `infinite_ledger` (100 edits = 101 rows), `forged_ids_are_rejected_by_the_data_plane`.
 - Performance harness (`tests/performance_harness.rs`, ignored tests): peak load, then forged-id flood with concurrent writes. CI runs it on `x86_64-unknown-linux-musl`, the build the image ships. Thresholds = `PERF_*` variables; canonical set in `performance.yml`. Report: `target/performance-harness-report.json`.
 - Flamegraphs: feature `profiling`, Cargo profile `profiling`; settings `PERF_FLAMEGRAPH_*` in `tests/performance_harness/profiling.rs`; output `target/flamegraphs/peak.svg`, `adversarial.svg`. Built on glibc target: pprof on static musl unwinds almost no frames.
+- `tests/README.md` describes harnesses.
 - `.github/smoke-test.sh` = image as compose file runs it: read-only root, no capabilities, create through Control Plane, fetch from Data Plane. CI runs it on both platforms, in pull requests and on image it publishes.
 - `frontend/src/lib/` = pure core: imports nothing outside itself (npm fine), `.ts` extensions, runs unbundled under `node --test`. `draft.ts` (what composer holds, what edit sends), `kinds.ts`, `errors.ts`, `format.ts`.
 - Frontend tests run through `frontend/scripts/run-suite.mjs`, which fails on empty suite. `src/lib/*.test.ts` cover pure core; `src/icons.test.ts` and `src/public-assets.test.ts` check files under `public/`, which no build step parses. Helper file name must not match Node test discovery (`*.test.*`, `test-*`, `test/`).
@@ -129,9 +135,10 @@ Here:
 - One worker thread per listener, each a single-threaded runtime (`spawn_workers`); connection stays on core that accepted it. Data Plane binds one `SO_REUSEPORT` socket per CPU. Workers do no database I/O: on miss, worker runs `get_or_load`, and only fetch and `CachedSnippet::new` run on `DeliveryState::loader` runtime.
 - Read with `stream.read`, not `readable` plus `try_read`: second form costs extra `recv` per request.
 - Per connection, made once: one timer (re-armed when it fires early) and one `stop.changed()` future. Neither is rebuilt per request; new `changed` takes lock shared by all workers.
+- Query = one round trip: pool tests connection only after a second of idleness (`db::open`). `requests_ask_the_database_no_more_than_they_must` counts them for each request: more = decide, then change number there.
 - Miss = 1 round trip, one statement (`Repository::fetch_for_delivery`): `UNION ALL` of primary-key probe on `routes` and on `content_blocks`. At most one row. Concurrent misses for one id share one load.
 - One moka lookup per request. moka counts every lookup, hit or miss, toward key's frequency; second lookup per miss makes cold keys look popular and raises miss rate under budget pressure.
-- Cache bounded by bytes (`CACHE_BYTE_BUDGET`, moka weigher), never by entry count.
+- Cache bounded by bytes (`CACHE_BYTE_BUDGET`, moka weigher), never by entry count. `OVERHEAD` = measured cost of an entry besides its text: field added there = measure again.
 - `routes.updated_at` = `changed_at` of newest ledger row; statement that appends row sets it. Lists sort by it: page of owner or of everyone = one index scan. Search has no index on purpose: index would slow every create, scan of titles is cheap. Never search text: 20,000 snippets of 10 KB took over 1 s.
 - mimalloc set in `lib.rs`, so tests and benches measure what ships. Measured: musl's allocator cuts throughput by more than half.
 
@@ -149,7 +156,8 @@ Here:
 Here:
 - Image holds `/serval` and CA bundle, one layer, uid 65532. No glibc: it puts far more C in process than musl.
 - `Dockerfile` = only build recipe. Released binaries are taken out of image.
-- Settings in `src/config.rs`.
+- Settings in `config.rs`, read through `Settings` (`settings.rs`), one method per kind; empty = unset.
+- File that Lynx, Serval and Eider share says so in its first line: change it in all three.
 - Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`; Node version in `Dockerfile` and in `verify-npm-project` of BTreeMap/actions; `icon/mark.svg` (only icon source), same shapes in `src/emblem.tsx`, icons and manifest in `public/` from `icon/icons.sh` (rsvg-convert, ImageMagick, run by hand; tests compare); placeholder grammar (`src/renderer.rs`) and `MAX_HEAD` (`src/delivery/http.rs`) in `lib/template-cost.ts`, where `lib/placeholder-cases.json` tests grammar on both sides: grammar case goes there.
 - `cargo machete` finds unused crates by name only; `cargo tree -e features -i <crate>` shows which feature pulls a crate. `typescript` stays `~6.0` while `typescript-eslint` rejects 7. `pprof` = dev-dependency; release binary never links it.
 - One way each: every dashboard request goes through `api.ts`, no `fetch` elsewhere; delivery link = `deliveryUrl(id)`: `data_plane_url` from `GET /api/auth-info`, else build-time `VITE_DATA_PLANE_URL`, else port `3000` on dashboard host. No hardcoded origin.
@@ -176,13 +184,14 @@ Behavior:
 Here:
 - Say `link`, not delivery URL. Number on screen has its condition.
 - Sources in `frontend/src/sources.ts`. Snippet page: head at once from pressed row (router `state`), then details and text together (one source), text in `Unroll`. First page's sources (`sourcesOf`) are read before first render, beside sign-in check: new page = add it there.
-- New page starts at top (`usePlace`), same page with other filters stays. Back and Forward keep place: needs list on screen in same frame, so remembered list.
+- Change goes through `changing` (`sources.ts`): when no answer says what became of it, page reads again. Sign-in ended = words alone ("Reload to sign in"), page stays: what is typed is still there.
+- New page starts at top (`usePlace`), same page with other filters stays. Back and Forward keep place: needs list on screen in same frame, so remembered list. Back arrow = browser's Back when its page was just before.
 - Search and user live in address (`lib/filters.ts`), so Back, reload and bookmark keep them. Router state (`SnippetState`) takes that address to snippet page for its back arrow, and through edit. Admin starts with everyone's snippets and narrows by `Whose` beside heading, same as in Lynx.
 - Cursor is black box: store, send back, never parse. After create, update or restore: `answers.changed("snippets")`, first page of every list is read again and `pages.renew` keeps pages after it. `version_number` comes from server, never from array position.
 - Icon = kind of snippet, from content type, else extension in title, else plain text (`lib/kinds.ts`). Nothing stored for it. Tone = which snippet, from its id.
 - Version row leads with `target_hash` (`Slip`): it says which text. Mark = `Patches` from `target_hash`: same text, same mark. Number says only order, so it stands below, with editor when someone else.
 - Restore shows only where text differs from live one (`history[0]`), so row without it = what snippet serves now. No label for it: newest stands first.
-- `Composer` = one form for new snippet and edit. Edit sends changed fields only (`changesFrom`): same text sent again = needless version.
+- `Composer` = one form for new snippet and edit. Edit asks for itself and starts from fresh answer (`useStart`): page may have stood there for an hour. It sends changed fields only (`changesFrom`): rest is as someone else saved it meanwhile.
 - User shows as email from `/api/me` for self, first 8 characters of id for others. Full id always copyable (`UserId`, menus).
 - Only `ApiError` message reaches user (`messageOf`).
 - Repeated placeholder (64 times or more) gets advice under composer, not validation: submit unchanged, server accepts any template. Advice = `Note kind="warn"`, role `note`: it changes while user types, so screen reader finds it through `aria-describedby` and is not interrupted. `template-cost.ts` scans on every edit: time change in real browsers, not Node. Chromium copies string to bytes slower than whole scan takes.
@@ -202,6 +211,7 @@ cargo test --release --features integration --test performance_harness -- --igno
 RUSTFLAGS="-C force-frame-pointers=yes" cargo test --profile profiling --features integration,profiling \
   --test performance_harness representative_hot_path_flamegraphs -- --ignored --nocapture
 cd frontend && npm ci && npm run verify                                    # lint, test, build
+cargo build --release && (cd e2e && npm ci) && node --test 'e2e/*.test.mjs'  # people with browsers
 ```
 
 `build.rs` runs `npm ci` (when `node_modules` missing) and `npm run build`, then cargo embeds `frontend/dist`. `SERVAL_SKIP_FRONTEND_BUILD=1` skips it; missing `dist` gets placeholder page. `npm run dev` proxies `/api` to `localhost:8080`.
@@ -211,15 +221,16 @@ cd frontend && npm ci && npm run verify                                    # lin
 | Path | Concern |
 |---|---|
 | `src/main.rs` | CLI (`serve`, `admin`), wiring of both planes, listeners |
-| `src/config.rs` | Environment variables, validation |
+| `src/config.rs`, `src/settings.rs` | Every setting; how settings are read |
 | `src/crypto.rs` | `IdSigner`: ids, MAC, ETag, cursor MAC |
 | `migrations/` | Database schema |
 | `src/db/` | Pools, migrations at start, models, `Repository` queries |
 | `src/cache.rs` | `DeliveryCache` |
 | `src/delivery/` | Data Plane: accept loop, workers, request handling; `http.rs` = wire format |
 | `src/renderer.rs` | `Template`: placeholder compile, resolve, output piece by piece |
-| `src/api/` | Control Plane: routes, handlers, `Caller`, cursors, embedded assets |
-| `src/auth/` | Auth modes, token validation, key set cache |
+| `src/api/` | Control Plane: routes, handlers, cursors, embedded dashboard |
+| `src/auth/` | `Caller`, auth modes, token validation, key set |
+| `e2e/` | End-to-end tests: `world.mjs` (server, proxy, provider, browsers), `judge.mjs`, `app.mjs` (what a person does on page), flows |
 | `tests/`, `benches/` | Acceptance suite, upgrade from an older database, performance harness, CPU-per-request benchmark |
 | `frontend/src/lib/` | Pure core |
 | `frontend/icon/` | Icon source `mark.svg`; `icons.sh` makes `public/` from it |

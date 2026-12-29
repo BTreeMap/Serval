@@ -1,7 +1,8 @@
 // Only place that calls `fetch`.
 
-import { ApiError } from "./lib/api-error";
-import { normalizeNewlines, type UpdateRequest } from "./lib/draft";
+import type { UpdateRequest } from "./lib/draft";
+import { ApiError } from "./lib/errors";
+import { readToken } from "./token";
 
 export interface SnippetResponse {
     id: string;
@@ -114,61 +115,33 @@ export interface CreateRequest {
     description?: string;
 }
 
-export { ApiError };
-
-let authToken: string | null = null;
-
-export function setAuthToken(token: string | null): void {
-    authToken = token;
-}
-
 let dataPlaneBaseUrl: string | null = null;
 
 export function setDataPlaneUrl(url: string | null): void {
-    const trimmed = url?.trim().replace(/\/+$/, "");
-    dataPlaneBaseUrl = trimmed ? trimmed : null;
+    dataPlaneBaseUrl = url;
 }
 
-async function request<T>(
-    path: string,
-    init: RequestInit & { json?: unknown } = {},
-): Promise<T> {
-    const { json, headers, ...rest } = init;
-    const finalHeaders = new Headers(headers);
-
-    if (json !== undefined) {
-        finalHeaders.set("Content-Type", "application/json");
-    }
-    if (authToken) {
-        finalHeaders.set("Authorization", `Bearer ${authToken}`);
-    }
-
-    const response = await fetch(path, {
-        ...rest,
-        headers: finalHeaders,
-        body: json !== undefined ? JSON.stringify(json) : rest.body,
+async function jsonOf<T>(url: string, init: RequestInit): Promise<T> {
+    // Offline, blocked, gone: browsers word it differently.
+    const response = await fetch(url, init).catch((): never => {
+        throw new ApiError();
     });
-
-    if (!response.ok) {
-        throw new ApiError(response.status, await extractError(response));
-    }
-
-    if (response.status === 204) {
-        return undefined as T;
-    }
-    return (await response.json()) as T;
+    // Not JSON: something in between answered.
+    const body = (await response.json().catch(() => undefined)) as unknown;
+    if (response.ok && body !== undefined) return body as T;
+    // Broke off on its way.
+    if (response.ok) throw new ApiError();
+    const { error } = (body ?? {}) as { error?: string };
+    throw new ApiError(response.status, error ?? (response.status < 500 ? "Request failed" : undefined));
 }
 
-async function extractError(response: Response): Promise<string> {
-    try {
-        const body = (await response.json()) as { error?: string };
-        if (body.error) {
-            return body.error;
-        }
-    } catch {
-        // Not JSON: proxy answered, not Serval.
-    }
-    return response.status < 500 ? "Request failed" : "No response";
+function request<T>(path: string, { json, ...rest }: RequestInit & { json?: unknown } = {}): Promise<T> {
+    // Cloudflare Access then says 401 when its session is over. Without this it sends to its own page, which `fetch` cannot follow.
+    const headers = new Headers({ "X-Requested-With": "XMLHttpRequest" });
+    const token = readToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    if (json !== undefined) headers.set("Content-Type", "application/json");
+    return jsonOf<T>(path, { ...rest, headers, body: json === undefined ? undefined : JSON.stringify(json) });
 }
 
 function queryOf(params: ListParams): string {
@@ -187,22 +160,19 @@ export const api = {
         return request<AuthInfo>("/api/auth-info", { signal });
     },
 
-    async getOidcDiscovery(issuerUrl: string): Promise<OidcDiscoveryResponse> {
-        const discoveryUrl = `${issuerUrl.replace(/\/$/, "")}/.well-known/openid-configuration`;
-        const response = await fetch(discoveryUrl);
-        if (!response.ok) {
-            throw new ApiError(response.status, await extractError(response));
-        }
-        return (await response.json()) as OidcDiscoveryResponse;
+    /** Identity provider must not get our token. */
+    getOidcDiscovery(issuerUrl: string): Promise<OidcDiscoveryResponse> {
+        return jsonOf(`${issuerUrl.replace(/\/$/, "")}/.well-known/openid-configuration`, {});
     },
 
-    async exchangeOidcCode(params: {
+    exchangeOidcCode(params: {
         tokenEndpoint: string;
         code: string;
         clientId: string;
         redirectUri: string;
         codeVerifier: string;
     }): Promise<OidcTokenResponse> {
+        // Form, as its content type says by itself.
         const body = new URLSearchParams({
             grant_type: "authorization_code",
             code: params.code,
@@ -210,16 +180,7 @@ export const api = {
             redirect_uri: params.redirectUri,
             code_verifier: params.codeVerifier,
         });
-
-        const response = await fetch(params.tokenEndpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body,
-        });
-        if (!response.ok) {
-            throw new ApiError(response.status, await extractError(response));
-        }
-        return (await response.json()) as OidcTokenResponse;
+        return jsonOf(params.tokenEndpoint, { method: "POST", body });
     },
 
     me(signal?: AbortSignal): Promise<Me> {
@@ -230,15 +191,8 @@ export const api = {
         return request<SnippetListResponse>(`/api/snippets${queryOf(params)}`, { signal });
     },
 
-    createSnippet(payload: CreateRequest): Promise<SnippetResponse> {
-        const normalizedPayload = {
-            ...payload,
-            content: normalizeNewlines(payload.content),
-        };
-        return request<SnippetResponse>("/api/snippets", {
-            method: "POST",
-            json: normalizedPayload,
-        });
+    createSnippet(snippet: CreateRequest): Promise<SnippetResponse> {
+        return request<SnippetResponse>("/api/snippets", { method: "POST", json: snippet });
     },
 
     getSnippet(
@@ -263,15 +217,8 @@ export const api = {
         );
     },
 
-    updateSnippet(id: string, update: UpdateRequest): Promise<SnippetResponse> {
-        const normalizedUpdate = { ...update };
-        if (normalizedUpdate.content !== undefined) {
-            normalizedUpdate.content = normalizeNewlines(normalizedUpdate.content);
-        }
-        return request<SnippetResponse>(`/api/snippets/${encodeURIComponent(id)}`, {
-            method: "PATCH",
-            json: normalizedUpdate,
-        });
+    updateSnippet(id: string, change: UpdateRequest): Promise<SnippetResponse> {
+        return request<SnippetResponse>(`/api/snippets/${encodeURIComponent(id)}`, { method: "PATCH", json: change });
     },
 
     getVersion(id: string, hash: string, signal?: AbortSignal): Promise<VersionContent> {

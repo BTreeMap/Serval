@@ -13,8 +13,6 @@ pub enum ApiError {
     Forbidden,
     #[error("This snippet does not exist.")]
     NotFound,
-    #[error("{0}")]
-    Conflict(String),
     #[error("This request is too large. The limit is 16 MiB.")]
     TooLarge,
     #[error("Request failed.")]
@@ -28,7 +26,6 @@ impl ApiError {
             ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
-            ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }

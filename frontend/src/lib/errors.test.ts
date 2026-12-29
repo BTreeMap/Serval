@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ApiError } from "./api-error.ts";
-import { messageOf } from "./errors.ts";
+import { ApiError, isUnsure, messageOf, statusOf } from "./errors.ts";
 
 const GENERIC = "No response";
 
@@ -18,7 +17,12 @@ test("collapses everything else, so runtime vocabulary never reaches the UI", ()
     assert.equal(messageOf(undefined), GENERIC);
 });
 
-test("carries the status for caller-side branching", () => {
-    assert.equal(new ApiError(400, "bad cursor").status, 400);
-    assert.equal(new ApiError(400, "bad cursor").name, "ApiError");
+test("an ended sign-in says what to do", () => {
+    assert.equal(messageOf(new ApiError(401, "Your session has ended.")), "Reload to sign in");
+});
+
+test("only an answer says whether a change was made", () => {
+    assert.equal(statusOf(new ApiError(400, "bad cursor")), 400);
+    for (const error of [new ApiError(), new ApiError(500, "Request failed."), new TypeError("x")]) assert.equal(isUnsure(error), true);
+    for (const status of [400, 401, 404]) assert.equal(isUnsure(new ApiError(status, "no")), false);
 });

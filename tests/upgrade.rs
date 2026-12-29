@@ -51,14 +51,14 @@ async fn an_older_database_becomes_like_a_new_one_and_keeps_its_snippets(older: 
 
     let id = RouteId::from_signed(SNIPPET.to_owned());
     let repository = Repository::new(older.clone());
-    assert_eq!(repository.history_count(&id).await.unwrap(), 2);
-    let snippet = repository.fetch_route_meta(&id).await.unwrap().unwrap();
-    assert_eq!(snippet.annotations.title.as_deref(), Some("Greeting"));
+    let snippet = repository.fetch_route_detail_page(&id, 1).await;
+    let snippet = snippet.unwrap().unwrap();
+    assert_eq!(snippet.history_count, 2);
+    assert_eq!(snippet.meta.annotations.title.as_deref(), Some("Greeting"));
 
     let listed = repository.list_routes(&RouteFilter::default(), 9).await;
     let times: Vec<_> = listed.unwrap().iter().map(|r| r.updated_at).collect();
-    let newest = &repository.list_history_page(&id, None, 1).await.unwrap()[0];
-    assert_eq!(times, [newest.changed_at]);
+    assert_eq!(times, [snippet.history[0].changed_at]);
 
     assert_eq!(repository.admins().await.unwrap(), ["ann"]);
 

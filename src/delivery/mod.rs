@@ -20,8 +20,15 @@ use crate::renderer::{Cursor, Values};
 use crate::state::DeliveryState;
 use http::{Fields, Parsed, Request, Status, Tag};
 
-const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tests cannot wait that long.
+const fn seconds(live: u64) -> Duration {
+    if cfg!(test) {
+        return Duration::from_millis(live * 1000 / 60);
+    }
+    Duration::from_secs(live)
+}
+const IDLE_TIMEOUT: Duration = seconds(120);
+const HEAD_TIMEOUT: Duration = seconds(30);
 /// Pieces beyond are joined.
 const MAX_PIECES: usize = 64;
 /// Up to here one write: splitting wakes reader more often. Longer one outgrows congestion window,
@@ -58,7 +65,7 @@ pub async fn serve(
     drop(listener);
     let _ = stop.send(true);
     drop(open);
-    let _ = all_closed.recv().await;
+    let _ = tokio::time::timeout(crate::GRACE, all_closed.recv()).await;
 }
 
 /// `SO_REUSEPORT` listener per CPU: connection stays on core that accepted it.
@@ -282,15 +289,13 @@ struct Reply<'r> {
 
 impl<'r> Reply<'r> {
     fn prepare(&mut self, state: &DeliveryState, ask: &Ask<'r>, snippet: &CachedSnippet) {
-        // Without placeholder query changes nothing: tag from load holds.
+        // Without placeholder query changes nothing: tag from load stands.
         let rendered = !ask.query.is_empty() && !snippet.template.is_static();
         let keyed;
         let etag = match snippet.cache_mode {
             CacheMode::Immutable => Tag::Id(ask.id.as_bytes()),
             CacheMode::Mutable if rendered => {
-                keyed = state
-                    .signer
-                    .etag_bytes(&snippet.target_hash, ask.query.as_bytes());
+                keyed = state.signer.etag(&snippet.etag, ask.query.as_bytes());
                 Tag::Hash(&keyed)
             }
             CacheMode::Mutable => Tag::Hash(&snippet.etag),

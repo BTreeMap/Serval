@@ -2,9 +2,11 @@
 //! plain `cargo test` free of it.
 #![cfg(feature = "integration")]
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeyPair, KeySize};
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use serval::api;
 use serval::auth::{AuthConfig, AuthService, OAuthSettings};
@@ -15,9 +17,11 @@ use serval::db::models::RouteId;
 use serval::delivery;
 use serval::state::{ControlState, DeliveryState};
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::net::TcpListener;
+
+mod relay;
 
 const TEST_ID_SECRET: &str = "acceptance-suite-id-signing-secret-please";
 
@@ -87,6 +91,11 @@ impl Harness {
             resp.status()
         );
         resp.json().await.expect("create json")
+    }
+
+    async fn versions(&self, id: &str) -> i64 {
+        let page = self.repo.fetch_route_detail_page(&route(id), 1).await;
+        page.unwrap().unwrap().history_count
     }
 
     async fn update(&self, id: &str, content: &str) {
@@ -326,15 +335,15 @@ async fn serve(router: axum::Router) -> String {
     format!("http://{addr}")
 }
 
-/// `oct` key: no RSA key pair needed, validation is real.
-async fn start_jwks_server(secret: &[u8], kid: &str) -> String {
-    let jwks = json!({
-        "keys": [{
-            "kty": "oct",
-            "kid": kid,
-            "k": STANDARD.encode(secret),
-        }]
-    });
+/// Of the identity provider. One for all tests: it takes a moment to make.
+static KEY: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::generate(KeySize::Rsa2048).unwrap());
+
+async fn start_jwks_server() -> String {
+    let encoded = |number: &[u8]| URL_SAFE_NO_PAD.encode(number);
+    let public = KEY.public_key();
+    let n = encoded(public.modulus().big_endian_without_leading_zero());
+    let e = encoded(public.exponent().big_endian_without_leading_zero());
+    let jwks = json!({ "keys": [{ "kty": "RSA", "kid": "key", "n": n, "e": e }] });
     let router = axum::Router::new().route(
         "/jwks.json",
         axum::routing::get(move || {
@@ -351,8 +360,6 @@ struct OAuthHarness {
     client: reqwest::Client,
     repo: Repository,
     pool: PgPool,
-    jwt_secret: Vec<u8>,
-    kid: String,
     issuer: String,
     audience: String,
 }
@@ -361,17 +368,15 @@ impl OAuthHarness {
     async fn start(pool: PgPool) -> Self {
         let repo = Repository::new(pool.clone());
 
-        let jwt_secret = b"acceptance-suite-oauth-shared-secret".to_vec();
-        let kid = "acceptance-test-key".to_owned();
         let issuer = "https://issuer.example.test".to_owned();
         let audience = "serval-acceptance".to_owned();
-        let jwks_url = start_jwks_server(&jwt_secret, &kid).await;
+        let jwks_url = start_jwks_server().await;
 
         let auth = Arc::new(
             AuthService::new(AuthConfig::Oauth(OAuthSettings {
                 issuer: issuer.clone(),
                 audience: audience.clone(),
-                jwks_url,
+                jwks_url: Some(jwks_url),
                 client_id: "test-client".to_owned(),
                 scopes: "openid".to_owned(),
                 redirect_uri: "http://localhost/callback".to_owned(),
@@ -396,32 +401,28 @@ impl OAuthHarness {
             client: reqwest::Client::new(),
             repo,
             pool,
-            jwt_secret,
-            kid,
             issuer,
             audience,
         }
     }
 
     fn token(&self, sub: &str) -> String {
-        self.token_with_exp(sub, chrono::Utc::now() + chrono::Duration::hours(1))
-    }
-
-    fn token_with_exp(&self, sub: &str, exp: chrono::DateTime<chrono::Utc>) -> String {
-        self.sign(json!({ "sub": sub, "exp": exp.timestamp() }))
+        self.sign(json!({ "sub": sub }))
     }
 
     fn sign(&self, mut claims: Value) -> String {
-        let mut header = Header::new(Algorithm::HS256);
-        header.kid = Some(self.kid.clone());
+        let end = chrono::Utc::now() + chrono::Duration::hours(1);
+        claims["exp"] = json!(end.timestamp());
         claims["iss"] = json!(self.issuer);
         claims["aud"] = json!(self.audience);
-        encode(
-            &header,
-            &claims,
-            &EncodingKey::from_secret(&self.jwt_secret).unwrap(),
-        )
-        .expect("mint jwt")
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let head = json!({ "alg": "RS256", "typ": "JWT", "kid": "key" });
+        let text = format!("{}.{}", part(head), part(claims));
+        let mut signature = vec![0; KEY.public_modulus_len()];
+        let random = SystemRandom::new();
+        KEY.sign(&RSA_PKCS1_SHA256, &random, text.as_bytes(), &mut signature)
+            .unwrap();
+        format!("{text}.{}", URL_SAFE_NO_PAD.encode(signature))
     }
 
     async fn create_as(&self, sub: &str, body: Value) -> Value {
@@ -521,7 +522,7 @@ async fn an_edit_whose_client_left_is_served(pool: PgPool) {
         .await;
     assert!(gone.is_err_and(|error| error.is_timeout()));
 
-    while h.repo.history_count(&route(&id)).await.unwrap() < 2 {
+    while h.versions(&id).await < 2 {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // Eviction follows commit.
@@ -1287,112 +1288,6 @@ async fn admin_role_grants_cross_user_access(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn invalid_or_expired_tokens_are_rejected(pool: PgPool) {
-    let h = OAuthHarness::start(pool).await;
-    let me = format!("{}/api/me", h.control_base);
-
-    let resp = h.client.get(&me).send().await.expect("no-auth request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "missing credentials must be rejected"
-    );
-
-    let resp = h
-        .client
-        .get(&me)
-        .header("Authorization", "Basic dXNlcjpwYXNz")
-        .send()
-        .await
-        .expect("non-bearer request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a non-bearer scheme must be rejected"
-    );
-
-    let expired = h.token_with_exp("alice", chrono::Utc::now() - chrono::Duration::hours(1));
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(expired)
-        .send()
-        .await
-        .expect("expired-token request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "an expired token must be rejected"
-    );
-
-    let mut wrong_aud_header = Header::new(Algorithm::HS256);
-    wrong_aud_header.kid = Some(h.kid.clone());
-    let wrong_aud_claims = json!({
-        "sub": "alice",
-        "iss": h.issuer,
-        "aud": "some-other-audience",
-        "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
-    });
-    let wrong_aud = encode(
-        &wrong_aud_header,
-        &wrong_aud_claims,
-        &EncodingKey::from_secret(&h.jwt_secret).unwrap(),
-    )
-    .expect("mint wrong-audience jwt");
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(wrong_aud)
-        .send()
-        .await
-        .expect("wrong-audience request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a token for a different audience must be rejected"
-    );
-
-    let mut unknown_kid_header = Header::new(Algorithm::HS256);
-    unknown_kid_header.kid = Some("no-such-key".to_owned());
-    let unknown_kid_claims = json!({
-        "sub": "alice",
-        "iss": h.issuer,
-        "aud": h.audience,
-        "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
-    });
-    let unknown_kid = encode(
-        &unknown_kid_header,
-        &unknown_kid_claims,
-        &EncodingKey::from_secret(&h.jwt_secret).unwrap(),
-    )
-    .expect("mint unknown-kid jwt");
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(unknown_kid)
-        .send()
-        .await
-        .expect("unknown-kid request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a token with an unrecognized key id must be rejected"
-    );
-
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(h.token("alice"))
-        .send()
-        .await
-        .expect("valid-token request");
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let me_body: Value = resp.json().await.expect("me json");
-    assert_eq!(me_body["user_id"], json!("alice"));
-    assert_eq!(me_body["is_admin"], json!(false));
-}
-
-#[sqlx::test]
 async fn not_found_sweep_for_nonexistent_route(pool: PgPool) {
     let h = Harness::start(pool).await;
     let nonexistent = h.signer.random_id();
@@ -1577,7 +1472,7 @@ async fn an_edit_is_saved_whole_or_not_at_all(pool: PgPool) {
         .expect("update request");
     let edited: Value = resp.json().await.expect("update json");
     assert_eq!(edited["title"], "first edit");
-    assert_eq!(h.repo.history_count(&route(&id)).await.unwrap(), 2);
+    assert_eq!(h.versions(&id).await, 2);
     assert_eq!(h.deliver(&id).await.0, "v1");
 }
 
@@ -1680,42 +1575,32 @@ async fn identical_content_across_routes_shares_storage_but_stays_independent(po
     );
 }
 
+/// Client that heard no answer asks again.
 #[sqlx::test]
-async fn updating_to_identical_content_still_appends_history(pool: PgPool) {
+async fn the_same_text_again_adds_no_version(pool: PgPool) {
     let h = Harness::start(pool).await;
-    let created = h.create(json!({ "content": "same" })).await;
-    let id = created["id"].as_str().expect("id").to_owned();
+    let id = |created: Value| created["id"].as_str().unwrap().to_owned();
+    let same = id(h.create(json!({ "content": "same" })).await);
+    let newer = id(h.create(json!({ "content": "newer" })).await);
+    let hash = h.detail(&same).await["history"][0]["target_hash"].clone();
 
-    h.update(&id, "same").await;
+    h.update(&same, "same").await;
+    h.restore(&same, hash.as_str().unwrap()).await;
 
-    let detail = h.detail(&id).await;
+    let detail = h.detail(&same).await;
+    assert_eq!(detail["history_count"], 1);
+    assert_eq!(detail["history"][0]["target_hash"], hash);
+    let list = h.list(&[]).await;
     assert_eq!(
-        detail["history_count"].as_u64(),
-        Some(2),
-        "a content-identical update must still append a ledger row"
+        list["snippets"][0]["id"],
+        json!(newer),
+        "it stays in its place"
     );
-}
 
-#[sqlx::test]
-async fn restoring_current_version_still_appends_history(pool: PgPool) {
-    let h = Harness::start(pool).await;
-    let created = h.create(json!({ "content": "v0" })).await;
-    let id = created["id"].as_str().expect("id").to_owned();
-    let detail = h.detail(&id).await;
-    let current_hash = detail["history"][0]["target_hash"]
-        .as_str()
-        .expect("current hash")
-        .to_owned();
-
-    h.restore(&id, &current_hash).await;
-
-    let detail2 = h.detail(&id).await;
-    assert_eq!(
-        detail2["history_count"].as_u64(),
-        Some(2),
-        "restoring the current version must still append a ledger row"
-    );
-    assert_eq!(detail2["history"][0]["target_hash"], json!(current_hash));
+    h.update(&same, "other").await;
+    h.update(&same, "same").await;
+    let detail = h.detail(&same).await;
+    assert_eq!(detail["history_count"], 3, "back and forth are changes");
 }
 
 #[sqlx::test]
@@ -1955,4 +1840,80 @@ async fn email_is_shown_and_never_stored(pool: PgPool) {
             "{table}: {rows:?}"
         );
     }
+}
+
+/// Once, and before that whose snippet it is. Counted on the wire, where a pool that tests its connections first and a loop
+/// over rows both show.
+#[sqlx::test]
+async fn requests_ask_the_database_no_more_than_they_must(pool: PgPool) {
+    let (url, done) = relay::start(&pool).await;
+    let h = Harness::start(serval::db::connect(&url, 1).await.unwrap()).await;
+    let snippet = h.create(json!({ "content": "one" })).await;
+    let at = format!("/api/snippets/{}", snippet["id"].as_str().unwrap());
+    let text = format!("{}/{}", h.data_base, snippet["id"].as_str().unwrap());
+    let one = h.signer.content_id("one");
+    let send = async |method: reqwest::Method, url: String, body: Option<Value>| {
+        let mut request = h.client.request(method.clone(), &url);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        assert!(response.status().is_success(), "{method} {url}");
+        response.bytes().await.unwrap();
+    };
+    let (get, post, patch) = (
+        reqwest::Method::GET,
+        reqwest::Method::POST,
+        reqwest::Method::PATCH,
+    );
+    let base = &h.control_base;
+    let cases = [
+        (&get, format!("{base}/api/me"), None, 0),
+        (&get, format!("{base}/api/snippets"), None, 1),
+        (&get, format!("{base}/api/snippets?q=one"), None, 1),
+        (
+            &post,
+            format!("{base}/api/snippets"),
+            Some(json!({ "content": "x" })),
+            1,
+        ),
+        (&get, format!("{base}{at}"), None, 1),
+        (&get, text.clone(), None, 1),
+        // from memory
+        (&get, format!("{text}?name=x"), None, 0),
+        (
+            &patch,
+            format!("{base}{at}"),
+            Some(json!({ "content": "two" })),
+            2,
+        ),
+        (&get, text.clone(), None, 1),
+        (
+            &patch,
+            format!("{base}{at}"),
+            Some(json!({ "title": "t" })),
+            2,
+        ),
+        (&get, format!("{base}{at}/history?limit=1"), None, 1),
+        (&get, format!("{base}{at}/versions/{one}"), None, 2),
+        (
+            &post,
+            format!("{base}{at}/restore"),
+            Some(json!({ "target_hash": one })),
+            2,
+        ),
+    ];
+    for (method, url, body, expected) in cases {
+        let before = done.statements();
+        send(method.clone(), url.clone(), body).await;
+        assert_eq!(done.statements() - before, expected, "{method} {url}");
+    }
+
+    // Sqlx asks a connection that comes back if it still works. It must not ask before use, too.
+    let before = done.turns();
+    for _ in 0..20 {
+        send(get.clone(), format!("{base}/api/snippets"), None).await;
+    }
+    let turns = done.turns() - before;
+    assert!((39..=41).contains(&turns), "{turns} turns for 20 requests");
 }

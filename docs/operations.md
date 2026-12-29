@@ -28,7 +28,7 @@ The image contains one static binary and a CA bundle, and runs as uid 65532 with
 | `oauth` | JWT in `Authorization: Bearer` | Any OpenID Connect provider |
 | `cloudflare` | JWT in `Cf-Access-Jwt-Assertion` | A dashboard behind Cloudflare Access |
 
-In both token modes Serval checks the signature, issuer, audience and expiry of the token against the provider's key set, and refuses a token that lacks one of these claims. Some providers leave the audience out of access tokens; configure them to include the value of `OAUTH_AUDIENCE`. Serval uses the RSA keys in the set and skips elliptic-curve keys, so the provider has to sign with an RSA algorithm such as RS256.
+In both token modes Serval checks the signature, issuer, audience and expiry of the token against the provider's key set, and refuses a token that lacks one of these claims or `sub`. Some providers leave the audience out of access tokens; configure them to include the value of `OAUTH_AUDIENCE`. Serval uses the RSA keys in the set and skips elliptic-curve keys, so the provider has to sign with an RSA algorithm such as RS256.
 
 Serval fetches the key set at startup and then once an hour, which bounds how long a key stays valid after the provider withdrew it. A token that names an unknown key also causes a fetch, but at most one in 30 seconds. So a new key works after at most that time, and forged tokens cannot flood the provider.
 
@@ -42,12 +42,11 @@ A user is identified by the `sub` claim alone. The dashboard displays the `email
 AUTH_MODE=oauth
 OAUTH_ISSUER=https://auth.example.com/realms/serval
 OAUTH_AUDIENCE=serval
-OAUTH_JWKS_URL=https://auth.example.com/realms/serval/protocol/openid-connect/certs
 OAUTH_CLIENT_ID=serval
 OAUTH_REDIRECT_URI=https://serval.example.com/auth/callback
 ```
 
-Register Serval as a public client that uses the authorization code flow with PKCE. The browser runs this flow, and the server only validates the resulting token, so there is no client secret to configure.
+Register Serval as a public client that uses the authorization code flow with PKCE. The browser runs this flow, and the server only validates the resulting token, so there is no client secret to configure. Serval discovers the key set from the issuer unless `OAUTH_JWKS_URL` names it.
 
 ### Cloudflare Access
 
@@ -57,7 +56,7 @@ CLOUDFLARE_TEAM_DOMAIN=https://your-team.cloudflareaccess.com
 CLOUDFLARE_AUDIENCE=<Application Audience (AUD) tag>
 ```
 
-Create an Access application for the control plane's hostname and copy its AUD tag. Cloudflare authenticates the user and adds the signed header to each request, so a request that reaches port 8080 by another route lacks a valid header and gets 401.
+Create an Access application for the control plane's hostname and copy its AUD tag. Cloudflare authenticates the user and adds the signed header to each request, so a request that reaches port 8080 by another route lacks a valid header and gets 401. When a session of Cloudflare Access ends while the dashboard is open, the dashboard asks for a reload, which brings back the sign-in and keeps what was typed.
 
 ## Authorization
 
@@ -91,10 +90,12 @@ In exchange, every URL depends on the secret. If `SERVAL_SERVER_SECRET` is lost 
 
 | URL | `Cache-Control` | `ETag` changes with |
 |---|---|---|
-| Snippet | `no-cache` | The version, and the query string if it fills a placeholder |
+| Snippet | `no-cache` | The version, the content type, and the query string if the text has a placeholder |
 | Version | `public, max-age=31536000, immutable` | Nothing |
 
 A CDN may store a snippet but has to revalidate it on every request, which Serval answers with 304 and no body as long as nothing has changed. An edit is thus visible through a CDN at once, at the cost of one round trip to Serval per request. A version never changes, and can be cached for a year without revalidation.
+
+The dashboard's files are compressed when the image is built. A browser keeps those under `/assets/` for good, because their names contain a hash of their content.
 
 ## Rendering and output safety
 
@@ -104,7 +105,9 @@ To protect browsers, every response has `X-Content-Type-Options: nosniff`, `Cont
 
 ## Storage
 
-Snippets and versions are append-only: each edit and each restore adds a version, and nothing is ever deleted. Versions with the same text share one stored copy, so the database grows with the amount of distinct text ever saved.
+Snippets and versions are append-only: every edit or restore that changes the text adds a version, and nothing is ever deleted. Versions with the same text share one stored copy, so the database grows with the amount of distinct text ever saved.
+
+An edit is committed before the API call returns. On SIGTERM, which `docker stop` sends, or SIGINT, Serval gives open requests three seconds to finish.
 
 ## Backup and recovery
 
@@ -152,7 +155,7 @@ Serval applies its schema migrations when it starts and records them in the data
 | Idle time between requests | 120 s | The connection closes |
 | Time that a response may be blocked on a slow client | 30 s | The connection closes |
 
-The dashboard allows a quarter of each length, counted in UTF-16 units. A unit takes at most 3 bytes, so the API accepts whatever the dashboard does.
+The dashboard allows a quarter of each length, counted in UTF-16 units. A unit takes at most 3 bytes, so the API accepts whatever the dashboard does. A text of very many lines is slow to edit in the browser: on a machine with two cores, Chrome 161 took 0.7 s to show 8,000 lines in the dashboard's text field and 7 s for 32,000, because this time grows with the square of the number of lines. The API and the data plane have no such cost.
 
 A search has no index, because an index would slow every new snippet down. It reads titles and ids, newest first, until it has filled a page. If nothing matches it reads them all, which took 9 ms with 20,000 snippets on PostgreSQL 16.
 
@@ -175,7 +178,7 @@ The compose file sets `DATABASE_URL` and passes every other variable in `.env` t
 | `AUTH_MODE` | `none` | `none`, `oauth` or `cloudflare` |
 | `OAUTH_ISSUER` | required for `oauth` | Expected `iss` claim, compared exactly |
 | `OAUTH_AUDIENCE` | required for `oauth` | Expected `aud` claim |
-| `OAUTH_JWKS_URL` | required for `oauth` | The provider's key set |
+| `OAUTH_JWKS_URL` | discovered | The provider's key set |
 | `OAUTH_CLIENT_ID` | required for `oauth` | Client id of the dashboard |
 | `OAUTH_REDIRECT_URI` | required for `oauth` | `https://<dashboard host>/auth/callback` |
 | `OAUTH_SCOPES` | `openid profile email` | Scopes that the dashboard requests |

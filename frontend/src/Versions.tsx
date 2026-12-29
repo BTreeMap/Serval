@@ -11,7 +11,6 @@ import {
     More,
     Patches,
     Slip,
-    Unread,
     Unroll,
     useAction,
     useAnswer,
@@ -20,9 +19,9 @@ import {
 } from "noiseless";
 import { api, deliveryUrl, type HistoryItem } from "./api";
 import { useAuth } from "./auth-context";
-import { serval } from "./emblem";
 import { messageOf } from "./lib/errors";
-import { moreVersions, reread, text, type OpenSnippet } from "./sources";
+import { changing, moreVersions, reread, text, type OpenSnippet } from "./sources";
+import { Unread } from "./Unread";
 
 export function Versions({ open: { detail, versions } }: { open: OpenSnippet }) {
     const { id } = detail;
@@ -46,7 +45,7 @@ const Version = memo(function Version({ id, version: v, live }: { id: string; ve
     const [shown, setShown] = useState(false);
     const source = text(id, v.target_hash);
     const restore = async () => {
-        await api.restoreVersion(id, v.target_hash);
+        await changing(api.restoreVersion(id, v.target_hash));
         await reread(id);
     };
     const by = v.editor_id === me?.user_id ? undefined : v.editor_id;
@@ -90,13 +89,7 @@ const Version = memo(function Version({ id, version: v, live }: { id: string; ve
 function Text({ source }: { source: Source<string> }) {
     const answer = useAnswer(source);
     const { value } = answer;
-    if (answer.tag === "failed") {
-        return (
-            <Unread emblem={serval} busy={answer.busy}>
-                {answer.error}
-            </Unread>
-        );
-    }
+    if (answer.tag === "failed") return <Unread answer={answer} />;
     return (
         <Unroll ready={value !== undefined} paper>
             <pre className="paper mono">{value}</pre>

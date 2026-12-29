@@ -56,12 +56,6 @@ impl RouteId {
     }
 }
 
-impl std::fmt::Display for RouteId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0.as_str())
-    }
-}
-
 /// Key of `content_blocks`, and signed id that Data Plane serves as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContentHash(String);
@@ -103,12 +97,6 @@ impl ContentHash {
     #[must_use]
     pub fn into_inner(self) -> String {
         self.0
-    }
-}
-
-impl std::fmt::Display for ContentHash {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
     }
 }
 

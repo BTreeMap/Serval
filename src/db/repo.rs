@@ -46,6 +46,25 @@ macro_rules! set_metadata {
     };
 }
 
+/// Adds a version if text is another one. Lock comes first: second edit waits, then compares with first one's text and is
+/// newer than it, whatever clock says. `now()` alone is when its transaction began.
+macro_rules! next_version {
+    ($hash:literal, $editor:literal $(, if $condition:literal)?) => {
+        concat!(
+            "before AS (
+                SELECT id, target_hash AS hash, updated_at AS at FROM routes WHERE id = $1 ",
+            $("AND ", $condition,)?
+            " FOR NO KEY UPDATE
+            ), next AS (
+                INSERT INTO pointer_history (route_id, target_hash, editor_id, changed_at)
+                SELECT id, ", $hash, ", ", $editor, ", greatest(now(), at + interval '1 microsecond')
+                FROM before WHERE hash <> ", $hash, "
+                RETURNING changed_at
+            )"
+        )
+    };
+}
+
 #[derive(Clone)]
 pub struct Repository {
     pool: PgPool,
@@ -59,31 +78,17 @@ impl Repository {
         Self { pool }
     }
 
-    /// False: id is taken, nothing was written.
-    pub async fn create_route(&self, params: CreateRoute<'_>) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-
+    /// One statement: all is saved or nothing.
+    pub async fn create_route(&self, params: CreateRoute<'_>) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO content_blocks (hash_id, content) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        )
-        .bind(params.hash.as_str())
-        .bind(params.content)
-        .execute(&mut *tx)
-        .await?;
-
-        let history_id = sqlx::query_scalar::<_, i64>(
-            r"
-            WITH inserted_route AS (
+            "WITH route AS (
                 INSERT INTO routes (id, target_hash, content_type, title, description, owner_id)
                 VALUES ($1, $2, $3, $4, $5, $6)
-                ON CONFLICT (id) DO NOTHING
-                RETURNING id
+            ), block AS (
+                INSERT INTO content_blocks (hash_id, content) VALUES ($2, $8)
+                ON CONFLICT DO NOTHING
             )
-            INSERT INTO pointer_history (route_id, target_hash, editor_id)
-            SELECT id, $2, $7
-            FROM inserted_route
-            RETURNING id
-            ",
+            INSERT INTO pointer_history (route_id, target_hash, editor_id) VALUES ($1, $2, $7)",
         )
         .bind(params.id.as_str())
         .bind(params.hash.as_str())
@@ -92,19 +97,13 @@ impl Repository {
         .bind(params.description)
         .bind(params.owner_id)
         .bind(params.editor_id)
-        .fetch_optional(&mut *tx)
+        .bind(params.content)
+        .execute(&self.pool)
         .await?;
-
-        if history_id.is_none() {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-
-        tx.commit().await?;
-        Ok(true)
+        Ok(())
     }
 
-    /// One statement: all is saved or nothing. Metadata alone adds no ledger row.
+    /// One statement: all is saved or nothing. Only other text adds a version: client may ask again when it heard no answer.
     pub async fn update_route(
         &self,
         id: &RouteId,
@@ -118,19 +117,17 @@ impl Repository {
             " WHERE id = $1 RETURNING content_type, title, description"
         );
         const CONTENT: &str = concat!(
-            "WITH block AS (
+            "WITH ",
+            next_version!("$8", "$10"),
+            ", block AS (
                 INSERT INTO content_blocks (hash_id, content)
-                SELECT $8::text, $9::text FROM routes WHERE id = $1
+                SELECT $8::text, $9::text FROM before
                 ON CONFLICT DO NOTHING
-            ), edited AS (
-                UPDATE routes SET target_hash = $8, updated_at = now(), ",
-            set_metadata!(),
-            " WHERE id = $1 RETURNING id, content_type, title, description
-            ), version AS (
-                INSERT INTO pointer_history (route_id, target_hash, editor_id)
-                SELECT id, $8, $10 FROM edited
             )
-            SELECT content_type, title, description FROM edited"
+            UPDATE routes SET target_hash = $8, updated_at = coalesce((SELECT changed_at FROM next), updated_at), ",
+            set_metadata!(),
+            " FROM before WHERE routes.id = before.id
+            RETURNING content_type, title, description"
         );
 
         let sql = if content.is_some() { CONTENT } else { METADATA };
@@ -196,15 +193,6 @@ impl Repository {
         }))
     }
 
-    pub async fn history_count(&self, id: &RouteId) -> Result<i64, sqlx::Error> {
-        let (count,) =
-            sqlx::query_as::<_, (i64,)>("SELECT COUNT(*) FROM pointer_history WHERE route_id = $1")
-                .bind(id.as_str())
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(count)
-    }
-
     pub async fn is_admin(&self, id: &str) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar("SELECT EXISTS (SELECT FROM admins WHERE id = $1)")
             .bind(id)
@@ -220,12 +208,13 @@ impl Repository {
         Ok(())
     }
 
-    pub async fn demote(&self, id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM admins WHERE id = $1")
+    /// `false`: was no admin.
+    pub async fn demote(&self, id: &str) -> Result<bool, sqlx::Error> {
+        let demoted = sqlx::query("DELETE FROM admins WHERE id = $1")
             .bind(id)
             .execute(&self.pool)
             .await?;
-        Ok(())
+        Ok(demoted.rows_affected() > 0)
     }
 
     pub async fn admins(&self) -> Result<Vec<String>, sqlx::Error> {
@@ -420,47 +409,29 @@ impl Repository {
             .collect())
     }
 
-    /// Newest first. `after`, `fetch_limit`: as [`Self::list_routes`].
+    /// Older than `after`, newest first. First page comes with [`Self::fetch_route_detail_page`].
     pub async fn list_history_page(
         &self,
         id: &RouteId,
-        after: Option<(chrono::DateTime<chrono::Utc>, i64)>,
+        (changed_at, after): (chrono::DateTime<chrono::Utc>, i64),
         fetch_limit: i64,
     ) -> Result<Vec<HistoryEntry>, sqlx::Error> {
-        type Row = (i64, String, String, chrono::DateTime<chrono::Utc>);
-
-        let rows = if let Some((after_changed_at, after_id)) = after {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT id, target_hash, editor_id, changed_at
-                FROM pointer_history
-                WHERE route_id = $1
-                  AND (changed_at, id) < ($2, $3)
-                ORDER BY changed_at DESC, id DESC
-                LIMIT $4
-                ",
-            )
-            .bind(id.as_str())
-            .bind(after_changed_at)
-            .bind(after_id)
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<_, Row>(
-                r"
-                SELECT id, target_hash, editor_id, changed_at
-                FROM pointer_history
-                WHERE route_id = $1
-                ORDER BY changed_at DESC, id DESC
-                LIMIT $2
-                ",
-            )
-            .bind(id.as_str())
-            .bind(fetch_limit)
-            .fetch_all(&self.pool)
-            .await?
-        };
+        let rows = sqlx::query_as::<_, (i64, String, String, chrono::DateTime<chrono::Utc>)>(
+            r"
+            SELECT id, target_hash, editor_id, changed_at
+            FROM pointer_history
+            WHERE route_id = $1
+              AND (changed_at, id) < ($2, $3)
+            ORDER BY changed_at DESC, id DESC
+            LIMIT $4
+            ",
+        )
+        .bind(id.as_str())
+        .bind(changed_at)
+        .bind(after)
+        .bind(fetch_limit)
+        .fetch_all(&self.pool)
+        .await?;
 
         Ok(rows
             .into_iter()
@@ -497,40 +468,28 @@ impl Repository {
         Ok(row.map(|(content,)| content))
     }
 
-    /// False unless hash is in this route's ledger.
+    /// False unless hash is in this route's ledger. Current version is there already.
     pub async fn restore_version(
         &self,
         id: &RouteId,
         hash: &ContentHash,
         editor_id: &str,
     ) -> Result<bool, sqlx::Error> {
-        let history_id = sqlx::query_scalar::<_, i64>(
-            r"
-            WITH updated_route AS (
-                UPDATE routes
-                SET target_hash = $2, updated_at = now()
-                WHERE id = $1
-                  AND EXISTS (
-                      SELECT 1
-                      FROM pointer_history
-                      WHERE route_id = $1
-                        AND target_hash = $2
-                  )
-                RETURNING id
-            )
-            INSERT INTO pointer_history (route_id, target_hash, editor_id)
-            SELECT id, $2, $3
-            FROM updated_route
-            RETURNING id
-            ",
-        )
+        let restored = sqlx::query(concat!(
+            "WITH ",
+            next_version!(
+                "$2", "$3",
+                if "EXISTS (SELECT FROM pointer_history WHERE route_id = $1 AND target_hash = $2)"
+            ),
+            " UPDATE routes SET target_hash = $2, updated_at = coalesce((SELECT changed_at FROM next), updated_at)
+            FROM before WHERE routes.id = before.id",
+        ))
         .bind(id.as_str())
         .bind(hash.as_str())
         .bind(editor_id)
-        .fetch_optional(&self.pool)
+        .execute(&self.pool)
         .await?;
-
-        Ok(history_id.is_some())
+        Ok(restored.rows_affected() > 0)
     }
 }
 

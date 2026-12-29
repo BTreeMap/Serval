@@ -39,9 +39,9 @@ Two parameters narrow the list of snippets. Send them again with each cursor:
 | `q` | Part of the title, ignoring case, or of the id, case-sensitive |
 | `owner_id` | The owner's id. Another user's id gives an empty list, except to an admin |
 
-A snippet has a `content` and, optionally, a `title`, a `description` and a `content_type`, which defaults to `text/plain; charset=utf-8`. An empty string clears a title or a description.
+A snippet has a `content` and, optionally, a `title`, a `description` and a `content_type`, which defaults to `text/plain; charset=utf-8`. An empty string clears a title or a description, and brings back the default type.
 
-A `PATCH` is atomic: either every field in it is saved or none. It adds a version when it includes `content`, even if the text is unchanged, and adds none when it changes only the other fields. A restore also adds a version, which points to the earlier text, so the history stays complete. When either call returns, the data plane already serves the new state.
+A `PATCH` is atomic: either every field in it is saved or none. It adds a version when it changes the text, and none when it changes only the other fields. A restore also adds a version, which points to the earlier text, so the history stays complete. Neither adds one for the text that is current already, so a client that got no answer can send the same request again. When either call returns, the data plane already serves the new state.
 
 ```bash
 # Create a snippet. The response has its id.
@@ -79,7 +79,7 @@ A file name may follow the id, as in `/<id>/config.yaml`. Its extension then det
 | Status | Meaning |
 |---|---|
 | 200 | The rendered text, with a strong `ETag` |
-| 304 | `If-None-Match` matches the current state |
+| 304 | `If-None-Match` names the current state, also as a weak tag or in a list |
 | 400 | The request has a body or is not valid HTTP/1.1 |
 | 404 | The id is unknown or its signature is invalid |
 | 405 | A method other than `GET` and `HEAD` |

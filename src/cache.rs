@@ -21,16 +21,16 @@ pub struct CachedSnippet {
     pub template: Template,
     pub content_type: HeaderValue,
     pub cache_mode: CacheMode,
-    pub target_hash: Box<str>,
+    /// Before query fills a placeholder.
     pub etag: [u8; ETAG_HEADER_LEN],
     /// Write epoch when its load began.
     stamp: u64,
 }
 
 impl CachedSnippet {
-    /// Constant = `Arc`s, moka key, node, 64-byte id.
     fn weight(&self) -> u32 {
-        const OVERHEAD: usize = 224;
+        /// This struct, its `Arc`, moka's key and node: measured, with mimalloc.
+        const OVERHEAD: usize = 448;
         let bytes = self.content.len()
             + self.template.heap_bytes()
             + self.content_type.as_bytes().len()
@@ -43,13 +43,13 @@ impl CachedSnippet {
     /// Work that no request changes is done here, once.
     #[must_use]
     pub fn new(record: DeliveryRecord, signer: &IdSigner) -> Self {
+        let content_type = content_type_header(&record.content_type);
         Self {
             template: Template::compile(&record.content),
-            etag: signer.etag_bytes(&record.target_hash, b""),
+            etag: signer.etag(record.target_hash.as_bytes(), content_type.as_bytes()),
             content: record.content.into_boxed_str(),
-            content_type: content_type_header(&record.content_type),
+            content_type,
             cache_mode: record.cache_mode,
-            target_hash: record.target_hash.into_boxed_str(),
             stamp: 0,
         }
     }
@@ -327,6 +327,44 @@ mod tests {
         let small = DeliveryCache::new(64);
         small.keep(&id, &entry);
         assert!(small.near(&id, |_| ()).is_none());
+    }
+
+    /// What thread holds is counted, and stays within its share of budget, whatever comes and goes.
+    #[tokio::test]
+    async fn a_thread_keeps_no_more_than_its_share() {
+        let cache = DeliveryCache {
+            near_budget: 20_000,
+            ..DeliveryCache::new(1 << 20)
+        };
+        let text = |n: usize| "x".repeat(300 + 700 * (n % 7)) + &"{{name}}".repeat(n % 3);
+        let mut most = 0;
+        for n in 0..5000 {
+            let id = test_id();
+            let load = || async { Ok::<_, Infallible>(snippet(&text(n), CacheMode::Mutable)) };
+            let entry = cache.get_or_load(&id, load).await.unwrap();
+            cache.keep(&id, &entry);
+            if n % 5 == 0 {
+                cache.invalidate(&id).await;
+                assert!(cache.near(&id, |_| ()).is_none());
+            }
+            NEAR.with_borrow(|near| {
+                let held = near.slots.iter().flatten().map(|s| s.entry.weight());
+                assert_eq!(near.bytes, held.map(u64::from).sum::<u64>());
+                assert!(near.bytes <= cache.near_budget, "{} bytes", near.bytes);
+                most = most.max(near.bytes);
+            });
+        }
+        assert!(most > cache.near_budget / 4 * 3, "{most} bytes at most");
+    }
+
+    #[test]
+    fn an_entry_weighs_what_it_holds() {
+        let plain = snippet(&"x".repeat(10_000), CacheMode::Mutable).weight();
+        let filled = snippet(&"{{names}}{{other}} ".repeat(500), CacheMode::Mutable);
+        // Each place of 1,000 has two offsets.
+        let places = 1000 * 2 * size_of::<u32>();
+        assert!((10_400..10_600).contains(&plain), "{plain}");
+        assert!(filled.weight() as usize > filled.content.len() + places + 400);
     }
 
     #[tokio::test]

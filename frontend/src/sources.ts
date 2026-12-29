@@ -1,11 +1,18 @@
 import { answers, pages, SIZE, tooLong, type Pages, type Source } from "noiseless";
-import { api, ApiError, type HistoryItem, type SnippetDetail, type SnippetSummary } from "./api";
-import { messageOf } from "./lib/errors";
+import { api, type HistoryItem, type SnippetDetail, type SnippetSummary } from "./api";
+import { isUnsure, messageOf, statusOf } from "./lib/errors";
 import { readFilters, writeFilters, type Filters } from "./lib/filters";
 
 const readable = (error: unknown): never => {
     throw new Error(messageOf(error));
 };
+
+/** For every change. It may be saved though no answer came: then page reads again what it changes. */
+export const changing = <T>(request: Promise<T>): Promise<T> =>
+    request.catch((error: unknown) => {
+        if (isUnsure(error)) ["snippets", "snippet"].forEach(answers.changed);
+        throw error;
+    });
 
 const byId = (snippet: SnippetSummary) => snippet.id;
 
@@ -48,7 +55,7 @@ export interface OpenSnippet {
 const byNumber = (version: HistoryItem) => String(version.version_number);
 
 // 400: nothing has such an ID.
-const isMissing = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 400);
+const isMissing = (e: unknown) => statusOf(e) === 404 || statusOf(e) === 400;
 
 /** `null`: there is no such snippet. */
 export const snippet = (id: string): Source<OpenSnippet | null> => ({

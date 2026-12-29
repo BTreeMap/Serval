@@ -1,36 +1,38 @@
 import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Button, Choice, InPlace, Invalid, Note, SIZE, tooLong, useAction } from "noiseless";
+import { useAuth } from "./auth-context";
 import type { Draft } from "./lib/draft";
 import { messageOf } from "./lib/errors";
 import { formatCount, formatLargeSize } from "./lib/format";
-import { CONTENT_TYPES, nameOf, PLAIN_TEXT } from "./lib/kinds";
+import { CONTENT_TYPES, nameOf } from "./lib/kinds";
 import { templateCost } from "./lib/template-cost";
+import { useTyped } from "./lib/typed";
 
 export function Composer({ start, action, onSave, onCancel }: { start: Draft; action: string; onSave: (draft: Draft) => Promise<void>; onCancel?: () => void }) {
-    const [draft, setDraft] = useState(start);
+    const [draft, set] = useTyped(useAuth().me?.user_id, start);
     const { busy, error, errorAt, run, clear } = useAction(messageOf);
+    // server names no field, and refuses little but text
+    const wrongText = errorAt("text") ?? error;
     const cost = useMemo(() => templateCost(draft.content), [draft.content]);
     const advice = useId();
-    const set = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
     const text = useRef<HTMLTextAreaElement>(null);
 
     const save = (e: FormEvent) => {
         e.preventDefault();
         if (busy) return;
         if (!draft.content) return text.current?.focus();
-        const next = { ...draft, title: draft.title.trim(), description: draft.description.trim(), contentType: draft.contentType.trim() || PLAIN_TEXT };
         void run(async () => {
             for (const [field, value, most] of [
-                ["title", next.title, SIZE.line],
-                ["description", next.description, SIZE.note],
-                ["type", next.contentType, SIZE.line],
+                ["title", draft.title, SIZE.line],
+                ["description", draft.description, SIZE.note],
+                ["type", draft.contentType, SIZE.line],
             ] as const) {
                 const problem = tooLong(value, most);
                 if (problem) throw new Invalid(field, problem);
             }
-            const long = tooLong(next.content, SIZE.text);
-            if (long) throw new Error(`Text is ${long}`);
-            await onSave(next);
+            const long = tooLong(draft.content, SIZE.text);
+            if (long) throw new Invalid("text", `Text is ${long}`);
+            await onSave(draft);
         });
     };
     const onKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
@@ -55,14 +57,14 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
                     aria-label="Text"
                     placeholder="Paste or write"
                     aria-describedby={cost ? advice : undefined}
-                    aria-invalid={Boolean(error)}
+                    aria-invalid={Boolean(wrongText)}
                     spellCheck={false}
                     value={draft.content}
                     onChange={(e) => set({ content: e.target.value })}
                 />
                 <div className="line">
                     <div className="grow">
-                        <InPlace error={errorAt("type") ?? error}>
+                        <InPlace error={errorAt("type") ?? wrongText}>
                             <ContentType value={draft.contentType} onChange={(contentType) => set({ contentType })} />
                         </InPlace>
                     </div>

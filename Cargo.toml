@@ -43,9 +43,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+aws-lc-rs = { version = "1", default-features = false }
 libc = "0.2"
 pprof = { version = "0.15", default-features = false, features = ["flamegraph"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
+tokio = { version = "1", features = ["test-util"] }
 
 [[bench]]
 name = "data_plane"

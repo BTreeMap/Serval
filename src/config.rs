@@ -1,10 +1,12 @@
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
+use std::num::NonZeroU32;
 
 use anyhow::{Context, Result, bail};
-use tokio::net::TcpSocket;
 
-use crate::auth::{AuthConfig, AuthMode, CloudflareSettings, OAuthSettings};
+use crate::auth::{AuthConfig, CloudflareSettings, OAuthSettings};
+use crate::settings::{self, Settings};
 
+#[cfg_attr(test, derive(Debug))]
 pub struct Config {
     pub database_url: String,
     pub database_max_connections: u32,
@@ -24,162 +26,119 @@ const MIN_SECRET_LEN: usize = 32;
 impl Config {
     pub fn from_env() -> Result<Self> {
         let _ = dotenvy::dotenv();
+        Self::read(&settings::from_env())
+    }
 
-        let database_url =
-            require("DATABASE_URL").context("a PostgreSQL connection string is required")?;
-
-        let database_max_connections = parse_or("DATABASE_MAX_CONNECTIONS", 16)?;
-
-        let control_plane_addr = listen_addr("CONTROL_PLANE_ADDR", 8080)?;
-        let data_plane_addr = listen_addr("DATA_PLANE_ADDR", 3000)?;
-
-        let data_plane_url = env("DATA_PLANE_PUBLIC_URL")
-            .map(|v| v.trim().trim_end_matches('/').to_owned())
-            .filter(|v| !v.is_empty());
-
-        let cache_byte_budget = parse_or("CACHE_BYTE_BUDGET", 32 * 1024 * 1024)?;
-
-        let server_secret = load_server_secret()?;
-
-        let auth = load_auth()?;
-
+    fn read<F: Fn(&str) -> Option<String>>(settings: &Settings<F>) -> Result<Self> {
+        let server_secret = settings
+            .secret("SERVAL_SERVER_SECRET")
+            .context("SERVAL_SERVER_SECRET must be set")?;
+        if server_secret.len() < MIN_SECRET_LEN {
+            let length = server_secret.len();
+            bail!(
+                "SERVAL_SERVER_SECRET has {length} characters and needs {MIN_SECRET_LEN} or more"
+            );
+        }
+        let data_plane_url = settings.text("DATA_PLANE_PUBLIC_URL");
         Ok(Self {
-            database_url,
-            database_max_connections,
-            control_plane_addr,
-            data_plane_addr,
-            data_plane_url,
-            cache_byte_budget,
+            database_url: settings.required("DATABASE_URL")?,
+            database_max_connections: settings
+                .parsed("DATABASE_MAX_CONNECTIONS")?
+                .map_or(16, NonZeroU32::get),
+            control_plane_addr: settings.address("CONTROL_PLANE_ADDR", 8080)?,
+            data_plane_addr: settings.address("DATA_PLANE_ADDR", 3000)?,
+            data_plane_url: data_plane_url.map(|url| url.trim_end_matches('/').to_owned()),
+            cache_byte_budget: settings
+                .parsed("CACHE_BYTE_BUDGET")?
+                .unwrap_or(32 * 1024 * 1024),
             server_secret,
-            auth,
+            auth: AuthConfig::read(settings)?,
         })
     }
 }
 
-fn load_server_secret() -> Result<String> {
-    let secret = require("SERVAL_SERVER_SECRET").context(
-        "SERVAL_SERVER_SECRET is required: every snippet URL is signed with a key \
-         derived from it",
-    )?;
-    if secret.len() < MIN_SECRET_LEN {
-        bail!(
-            "SERVAL_SERVER_SECRET must be at least {MIN_SECRET_LEN} characters \
-             (got {})",
-            secret.len()
-        );
+impl AuthConfig {
+    fn read<F: Fn(&str) -> Option<String>>(settings: &Settings<F>) -> Result<Self> {
+        let mode = settings.text("AUTH_MODE").unwrap_or_default();
+        Ok(match mode.to_lowercase().as_str() {
+            "" | "none" => Self::None,
+            "oauth" => Self::Oauth(OAuthSettings {
+                issuer: settings.required("OAUTH_ISSUER")?,
+                audience: settings.required("OAUTH_AUDIENCE")?,
+                jwks_url: settings.text("OAUTH_JWKS_URL"),
+                client_id: settings.required("OAUTH_CLIENT_ID")?,
+                scopes: settings
+                    .text("OAUTH_SCOPES")
+                    .unwrap_or_else(|| "openid profile email".to_owned()),
+                redirect_uri: settings.required("OAUTH_REDIRECT_URI")?,
+            }),
+            "cloudflare" => Self::Cloudflare(CloudflareSettings {
+                team_domain: settings.required("CLOUDFLARE_TEAM_DOMAIN")?,
+                audience: settings.required("CLOUDFLARE_AUDIENCE")?,
+            }),
+            other => bail!("AUTH_MODE is '{other}'; it can be none, oauth or cloudflare"),
+        })
     }
-    Ok(secret)
-}
-
-fn load_auth() -> Result<AuthConfig> {
-    let mode = match env("AUTH_MODE").as_deref() {
-        None | Some("none") => AuthMode::None,
-        Some("oauth") => AuthMode::Oauth,
-        Some("cloudflare") => AuthMode::Cloudflare,
-        Some(other) => {
-            bail!("AUTH_MODE must be 'none', 'oauth', or 'cloudflare', got '{other}'")
-        }
-    };
-
-    match mode {
-        AuthMode::None => Ok(AuthConfig::None),
-        AuthMode::Oauth => {
-            let issuer =
-                require("OAUTH_ISSUER").context("AUTH_MODE=oauth requires OAUTH_ISSUER")?;
-            let audience =
-                require("OAUTH_AUDIENCE").context("AUTH_MODE=oauth requires OAUTH_AUDIENCE")?;
-            let jwks_url =
-                require("OAUTH_JWKS_URL").context("AUTH_MODE=oauth requires OAUTH_JWKS_URL")?;
-            let client_id =
-                require("OAUTH_CLIENT_ID").context("AUTH_MODE=oauth requires OAUTH_CLIENT_ID")?;
-            let scopes = env("OAUTH_SCOPES").unwrap_or_else(|| "openid profile email".to_owned());
-            let redirect_uri = require("OAUTH_REDIRECT_URI")
-                .context("AUTH_MODE=oauth requires OAUTH_REDIRECT_URI")?;
-            Ok(AuthConfig::Oauth(OAuthSettings {
-                issuer,
-                audience,
-                jwks_url,
-                client_id,
-                scopes,
-                redirect_uri,
-            }))
-        }
-        AuthMode::Cloudflare => {
-            let team_domain = require("CLOUDFLARE_TEAM_DOMAIN")
-                .context("AUTH_MODE=cloudflare requires CLOUDFLARE_TEAM_DOMAIN")?;
-            let audience = require("CLOUDFLARE_AUDIENCE")
-                .context("AUTH_MODE=cloudflare requires CLOUDFLARE_AUDIENCE")?;
-            Ok(AuthConfig::Cloudflare(CloudflareSettings {
-                team_domain,
-                audience,
-            }))
-        }
-    }
-}
-
-fn env(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
-}
-
-fn require(key: &str) -> Result<String> {
-    env(key).with_context(|| format!("missing required environment variable {key}"))
-}
-
-fn parse_or<T>(key: &str, default: T) -> Result<T>
-where
-    T: std::str::FromStr,
-    T::Err: std::fmt::Display,
-{
-    match env(key) {
-        Some(raw) => raw
-            .parse()
-            .map_err(|e| anyhow::anyhow!("invalid value for {key}: {e}")),
-        None => Ok(default),
-    }
-}
-
-/// `key` = whole address, else `port` on every interface.
-fn listen_addr(key: &str, port: u16) -> Result<SocketAddr> {
-    let addr = match env(key) {
-        Some(raw) => raw
-            .parse()
-            .with_context(|| format!("{key} is '{raw}'; write it like [::]:{port}"))?,
-        None => (Ipv6Addr::UNSPECIFIED, port).into(),
-    };
-    Ok(or_ipv4(addr))
-}
-
-/// `[::]` takes IPv4 too, but fails on kernel without IPv6.
-fn or_ipv4(addr: SocketAddr) -> SocketAddr {
-    if addr.ip() == Ipv6Addr::UNSPECIFIED && TcpSocket::new_v6().is_err() {
-        return (Ipv4Addr::UNSPECIFIED, addr.port()).into();
-    }
-    addr
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::tests::are_as_documented;
 
     #[test]
-    fn parse_or_uses_default_when_absent() {
-        let v: u32 = parse_or("SERVAL_TEST_DEFINITELY_UNSET_KEY", 42).unwrap();
-        assert_eq!(v, 42);
+    fn settings_are_as_documented() {
+        const BARE: [(&str, &str); 2] = [
+            ("DATABASE_URL", "x"),
+            (
+                "SERVAL_SERVER_SECRET",
+                "a secret for tests only, 32 characters or more",
+            ),
+        ];
+        let [database, secret] = BARE;
+        let oauth = [
+            database,
+            secret,
+            ("AUTH_MODE", "oauth"),
+            ("OAUTH_ISSUER", "x"),
+            ("OAUTH_AUDIENCE", "x"),
+            ("OAUTH_CLIENT_ID", "x"),
+            ("OAUTH_REDIRECT_URI", "x"),
+        ];
+        let cloudflare = [
+            database,
+            secret,
+            ("AUTH_MODE", "cloudflare"),
+            ("CLOUDFLARE_TEAM_DOMAIN", "x"),
+            ("CLOUDFLARE_AUDIENCE", "x"),
+        ];
+        are_as_documented(&[&BARE, &oauth, &cloudflare], |settings| {
+            Ok(format!("{:?}", Config::read(&settings)?))
+        });
+    }
+
+    /// Every link that was given out is signed with it.
+    #[test]
+    fn the_secret_is_used_byte_for_byte() {
+        let secret = format!(" {}\n", "x".repeat(MIN_SECRET_LEN - 2));
+        let settings = Settings(|name: &str| match name {
+            "SERVAL_SERVER_SECRET" => Some(secret.clone()),
+            "DATABASE_URL" => Some("x".to_owned()),
+            _ => None,
+        });
+        assert_eq!(Config::read(&settings).unwrap().server_secret, secret);
     }
 
     #[test]
-    fn every_interface_takes_ipv4_with_or_without_ipv6() {
-        let addr = or_ipv4("[::]:0".parse().unwrap());
-        let listener = std::net::TcpListener::bind(addr).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    }
-
-    #[test]
-    fn a_chosen_address_is_kept() {
-        for text in ["127.0.0.1:8080", "0.0.0.0:8080", "[::1]:8080"] {
-            let addr = text.parse().unwrap();
-            assert_eq!(or_ipv4(addr), addr);
-        }
+    fn a_short_secret_stops_the_start() {
+        let settings = Settings(|name: &str| match name {
+            "SERVAL_SERVER_SECRET" => Some("x".repeat(MIN_SECRET_LEN - 1)),
+            _ => Some("x".to_owned()),
+        });
+        let refusal = Config::read(&settings).err().unwrap().to_string();
+        assert_eq!(
+            refusal,
+            "SERVAL_SERVER_SECRET has 31 characters and needs 32 or more"
+        );
     }
 }

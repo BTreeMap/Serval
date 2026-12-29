@@ -17,7 +17,7 @@ export interface UpdateRequest {
     description?: string;
 }
 
-// Same text sent again would add a version. Text field turns CRLF into LF: alone no change.
+// Only what was changed: else form undoes what somebody saved meanwhile. Text field turns CRLF into LF: alone no change.
 export function changesFrom(old: Draft, next: Draft): UpdateRequest | null {
     const change: UpdateRequest = {
         ...(next.title !== old.title && { title: next.title }),
@@ -28,4 +28,4 @@ export function changesFrom(old: Draft, next: Draft): UpdateRequest | null {
     return Object.keys(change).length ? change : null;
 }
 
-export const normalizeNewlines = (text: string) => text.replace(/\r\n|\r/g, "\n");
+const normalizeNewlines = (text: string) => text.replace(/\r\n|\r/g, "\n");

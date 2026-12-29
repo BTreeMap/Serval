@@ -16,7 +16,6 @@ import {
     More,
     SearchField,
     speculate,
-    Unread,
     Unroll,
     useAnswer,
     useKept,
@@ -31,8 +30,9 @@ import { isFiltered, readFilters, writeFilters, type Filters } from "./lib/filte
 import { Page } from "./Page";
 import { OwnerItems, type SnippetState } from "./Snippet";
 import { SnippetTile } from "./SnippetTile";
-import { moreSnippets, snippet as source, snippets, textOf } from "./sources";
+import { changing, moreSnippets, snippet as source, snippets, textOf } from "./sources";
 import { titleOf } from "./title";
+import { Unread } from "./Unread";
 
 export function Home() {
     const [made, setMade] = useState<SnippetResponse | null>(null);
@@ -50,7 +50,7 @@ export function Home() {
                     start={EMPTY}
                     action="Create"
                     onSave={async ({ title, description, content, contentType }) => {
-                        setMade(await api.createSnippet({ content, content_type: contentType, title, description }));
+                        setMade(await changing(api.createSnippet({ content, content_type: contentType, title, description })));
                         answers.changed("snippets");
                     }}
                 />
@@ -94,9 +94,7 @@ function Snippets() {
             </div>
             {searchOpen && <SearchField q={filters.q} onSearch={(q) => filter({ ...filters, q })} onClose={toggleSearch} />}
             {answer.tag === "failed" ? (
-                <Unread emblem={serval} busy={answer.busy}>
-                    {answer.error}
-                </Unread>
+                <Unread answer={answer} />
             ) : (
                 <Unroll ready={list !== undefined}>
                     {list?.items.length === 0 && <Empty emblem={serval}>{isFiltered(filters) ? "Nothing found" : "No snippets yet"}</Empty>}
