@@ -4,10 +4,10 @@ use axum::http::{HeaderValue, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use super::error::ApiError;
-use super::extract::Caller;
 use super::finish::finish;
 use super::pagination::{HistoryCursor, PageLimit, SnippetsCursor, take_page};
 use super::sent::Sent;
+use crate::auth::Caller;
 use crate::crypto::IdSigner;
 use crate::db::models::{ContentHash, HistoryEntry, RouteAnnotations, RouteId};
 use crate::db::{CreateRoute, RouteFilter, RouteMetadataPatch};

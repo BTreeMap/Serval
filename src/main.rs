@@ -209,7 +209,7 @@ fn log_startup_config(config: &Config) {
             issuer             = %s.issuer,
             audience           = %s.audience,
             scopes             = %s.scopes,
-            jwks_url           = %s.jwks_url,
+            jwks_url           = s.jwks_url,
             "auth=oauth"
         ),
         AuthConfig::Cloudflare(s) => tracing::info!(

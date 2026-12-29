@@ -65,7 +65,7 @@ impl AuthConfig {
             "oauth" => Self::Oauth(OAuthSettings {
                 issuer: settings.required("OAUTH_ISSUER")?,
                 audience: settings.required("OAUTH_AUDIENCE")?,
-                jwks_url: settings.required("OAUTH_JWKS_URL")?,
+                jwks_url: settings.text("OAUTH_JWKS_URL"),
                 client_id: settings.required("OAUTH_CLIENT_ID")?,
                 scopes: settings
                     .text("OAUTH_SCOPES")
@@ -102,7 +102,6 @@ mod tests {
             ("AUTH_MODE", "oauth"),
             ("OAUTH_ISSUER", "x"),
             ("OAUTH_AUDIENCE", "x"),
-            ("OAUTH_JWKS_URL", "x"),
             ("OAUTH_CLIENT_ID", "x"),
             ("OAUTH_REDIRECT_URI", "x"),
         ];

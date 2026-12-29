@@ -28,7 +28,7 @@ The image contains one static binary and a CA bundle, and runs as uid 65532 with
 | `oauth` | JWT in `Authorization: Bearer` | Any OpenID Connect provider |
 | `cloudflare` | JWT in `Cf-Access-Jwt-Assertion` | A dashboard behind Cloudflare Access |
 
-In both token modes Serval checks the signature, issuer, audience and expiry of the token against the provider's key set, and refuses a token that lacks one of these claims. Some providers leave the audience out of access tokens; configure them to include the value of `OAUTH_AUDIENCE`. Serval uses the RSA keys in the set and skips elliptic-curve keys, so the provider has to sign with an RSA algorithm such as RS256.
+In both token modes Serval checks the signature, issuer, audience and expiry of the token against the provider's key set, and refuses a token that lacks one of these claims or `sub`. Some providers leave the audience out of access tokens; configure them to include the value of `OAUTH_AUDIENCE`. Serval uses the RSA keys in the set and skips elliptic-curve keys, so the provider has to sign with an RSA algorithm such as RS256.
 
 Serval fetches the key set at startup and then once an hour, which bounds how long a key stays valid after the provider withdrew it. A token that names an unknown key also causes a fetch, but at most one in 30 seconds. So a new key works after at most that time, and forged tokens cannot flood the provider.
 
@@ -42,12 +42,11 @@ A user is identified by the `sub` claim alone. The dashboard displays the `email
 AUTH_MODE=oauth
 OAUTH_ISSUER=https://auth.example.com/realms/serval
 OAUTH_AUDIENCE=serval
-OAUTH_JWKS_URL=https://auth.example.com/realms/serval/protocol/openid-connect/certs
 OAUTH_CLIENT_ID=serval
 OAUTH_REDIRECT_URI=https://serval.example.com/auth/callback
 ```
 
-Register Serval as a public client that uses the authorization code flow with PKCE. The browser runs this flow, and the server only validates the resulting token, so there is no client secret to configure.
+Register Serval as a public client that uses the authorization code flow with PKCE. The browser runs this flow, and the server only validates the resulting token, so there is no client secret to configure. Serval discovers the key set from the issuer unless `OAUTH_JWKS_URL` names it.
 
 ### Cloudflare Access
 
@@ -177,7 +176,7 @@ The compose file sets `DATABASE_URL` and passes every other variable in `.env` t
 | `AUTH_MODE` | `none` | `none`, `oauth` or `cloudflare` |
 | `OAUTH_ISSUER` | required for `oauth` | Expected `iss` claim, compared exactly |
 | `OAUTH_AUDIENCE` | required for `oauth` | Expected `aud` claim |
-| `OAUTH_JWKS_URL` | required for `oauth` | The provider's key set |
+| `OAUTH_JWKS_URL` | discovered | The provider's key set |
 | `OAUTH_CLIENT_ID` | required for `oauth` | Client id of the dashboard |
 | `OAUTH_REDIRECT_URI` | required for `oauth` | `https://<dashboard host>/auth/callback` |
 | `OAUTH_SCOPES` | `openid profile email` | Scopes that the dashboard requests |

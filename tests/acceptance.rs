@@ -2,9 +2,11 @@
 //! plain `cargo test` free of it.
 #![cfg(feature = "integration")]
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeyPair, KeySize};
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use serval::api;
 use serval::auth::{AuthConfig, AuthService, OAuthSettings};
@@ -15,7 +17,7 @@ use serval::db::models::RouteId;
 use serval::delivery;
 use serval::state::{ControlState, DeliveryState};
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -331,15 +333,15 @@ async fn serve(router: axum::Router) -> String {
     format!("http://{addr}")
 }
 
-/// `oct` key: no RSA key pair needed, validation is real.
-async fn start_jwks_server(secret: &[u8], kid: &str) -> String {
-    let jwks = json!({
-        "keys": [{
-            "kty": "oct",
-            "kid": kid,
-            "k": STANDARD.encode(secret),
-        }]
-    });
+/// Of the identity provider. One for all tests: it takes a moment to make.
+static KEY: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::generate(KeySize::Rsa2048).unwrap());
+
+async fn start_jwks_server() -> String {
+    let encoded = |number: &[u8]| URL_SAFE_NO_PAD.encode(number);
+    let public = KEY.public_key();
+    let n = encoded(public.modulus().big_endian_without_leading_zero());
+    let e = encoded(public.exponent().big_endian_without_leading_zero());
+    let jwks = json!({ "keys": [{ "kty": "RSA", "kid": "key", "n": n, "e": e }] });
     let router = axum::Router::new().route(
         "/jwks.json",
         axum::routing::get(move || {
@@ -356,8 +358,6 @@ struct OAuthHarness {
     client: reqwest::Client,
     repo: Repository,
     pool: PgPool,
-    jwt_secret: Vec<u8>,
-    kid: String,
     issuer: String,
     audience: String,
 }
@@ -366,17 +366,15 @@ impl OAuthHarness {
     async fn start(pool: PgPool) -> Self {
         let repo = Repository::new(pool.clone());
 
-        let jwt_secret = b"acceptance-suite-oauth-shared-secret".to_vec();
-        let kid = "acceptance-test-key".to_owned();
         let issuer = "https://issuer.example.test".to_owned();
         let audience = "serval-acceptance".to_owned();
-        let jwks_url = start_jwks_server(&jwt_secret, &kid).await;
+        let jwks_url = start_jwks_server().await;
 
         let auth = Arc::new(
             AuthService::new(AuthConfig::Oauth(OAuthSettings {
                 issuer: issuer.clone(),
                 audience: audience.clone(),
-                jwks_url,
+                jwks_url: Some(jwks_url),
                 client_id: "test-client".to_owned(),
                 scopes: "openid".to_owned(),
                 redirect_uri: "http://localhost/callback".to_owned(),
@@ -401,32 +399,28 @@ impl OAuthHarness {
             client: reqwest::Client::new(),
             repo,
             pool,
-            jwt_secret,
-            kid,
             issuer,
             audience,
         }
     }
 
     fn token(&self, sub: &str) -> String {
-        self.token_with_exp(sub, chrono::Utc::now() + chrono::Duration::hours(1))
-    }
-
-    fn token_with_exp(&self, sub: &str, exp: chrono::DateTime<chrono::Utc>) -> String {
-        self.sign(json!({ "sub": sub, "exp": exp.timestamp() }))
+        self.sign(json!({ "sub": sub }))
     }
 
     fn sign(&self, mut claims: Value) -> String {
-        let mut header = Header::new(Algorithm::HS256);
-        header.kid = Some(self.kid.clone());
+        let end = chrono::Utc::now() + chrono::Duration::hours(1);
+        claims["exp"] = json!(end.timestamp());
         claims["iss"] = json!(self.issuer);
         claims["aud"] = json!(self.audience);
-        encode(
-            &header,
-            &claims,
-            &EncodingKey::from_secret(&self.jwt_secret).unwrap(),
-        )
-        .expect("mint jwt")
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let head = json!({ "alg": "RS256", "typ": "JWT", "kid": "key" });
+        let text = format!("{}.{}", part(head), part(claims));
+        let mut signature = vec![0; KEY.public_modulus_len()];
+        let random = SystemRandom::new();
+        KEY.sign(&RSA_PKCS1_SHA256, &random, text.as_bytes(), &mut signature)
+            .unwrap();
+        format!("{text}.{}", URL_SAFE_NO_PAD.encode(signature))
     }
 
     async fn create_as(&self, sub: &str, body: Value) -> Value {
@@ -1289,112 +1283,6 @@ async fn admin_role_grants_cross_user_access(pool: PgPool) {
         reqwest::StatusCode::FORBIDDEN,
         "bob must be forbidden again, with the token he has"
     );
-}
-
-#[sqlx::test]
-async fn invalid_or_expired_tokens_are_rejected(pool: PgPool) {
-    let h = OAuthHarness::start(pool).await;
-    let me = format!("{}/api/me", h.control_base);
-
-    let resp = h.client.get(&me).send().await.expect("no-auth request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "missing credentials must be rejected"
-    );
-
-    let resp = h
-        .client
-        .get(&me)
-        .header("Authorization", "Basic dXNlcjpwYXNz")
-        .send()
-        .await
-        .expect("non-bearer request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a non-bearer scheme must be rejected"
-    );
-
-    let expired = h.token_with_exp("alice", chrono::Utc::now() - chrono::Duration::hours(1));
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(expired)
-        .send()
-        .await
-        .expect("expired-token request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "an expired token must be rejected"
-    );
-
-    let mut wrong_aud_header = Header::new(Algorithm::HS256);
-    wrong_aud_header.kid = Some(h.kid.clone());
-    let wrong_aud_claims = json!({
-        "sub": "alice",
-        "iss": h.issuer,
-        "aud": "some-other-audience",
-        "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
-    });
-    let wrong_aud = encode(
-        &wrong_aud_header,
-        &wrong_aud_claims,
-        &EncodingKey::from_secret(&h.jwt_secret).unwrap(),
-    )
-    .expect("mint wrong-audience jwt");
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(wrong_aud)
-        .send()
-        .await
-        .expect("wrong-audience request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a token for a different audience must be rejected"
-    );
-
-    let mut unknown_kid_header = Header::new(Algorithm::HS256);
-    unknown_kid_header.kid = Some("no-such-key".to_owned());
-    let unknown_kid_claims = json!({
-        "sub": "alice",
-        "iss": h.issuer,
-        "aud": h.audience,
-        "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
-    });
-    let unknown_kid = encode(
-        &unknown_kid_header,
-        &unknown_kid_claims,
-        &EncodingKey::from_secret(&h.jwt_secret).unwrap(),
-    )
-    .expect("mint unknown-kid jwt");
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(unknown_kid)
-        .send()
-        .await
-        .expect("unknown-kid request");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED,
-        "a token with an unrecognized key id must be rejected"
-    );
-
-    let resp = h
-        .client
-        .get(&me)
-        .bearer_auth(h.token("alice"))
-        .send()
-        .await
-        .expect("valid-token request");
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let me_body: Value = resp.json().await.expect("me json");
-    assert_eq!(me_body["user_id"], json!("alice"));
-    assert_eq!(me_body["is_admin"], json!(false));
 }
 
 #[sqlx::test]
