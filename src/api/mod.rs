@@ -13,6 +13,10 @@ pub use error::ApiError;
 
 use crate::state::ControlState;
 
+/// Page's own files only, in no other site's frame. It reads what identity provider of any address says.
+const POLICY: &str = "default-src 'self'; connect-src *; img-src 'self' data:; object-src 'none'; \
+     base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 pub fn router(state: ControlState) -> Router {
     Router::new()
         .route("/api/auth-info", get(handlers::auth_info))

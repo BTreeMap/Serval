@@ -95,6 +95,8 @@ In exchange, every URL depends on the secret. If `SERVAL_SERVER_SECRET` is lost 
 
 A CDN may store a snippet but has to revalidate it on every request, which Serval answers with 304 and no body as long as nothing has changed. An edit is thus visible through a CDN at once, at the cost of one round trip to Serval per request. A version never changes, and can be cached for a year without revalidation.
 
+The dashboard's files are compressed when the image is built. A browser keeps those under `/assets/` for good, because their names contain a hash of their content.
+
 ## Rendering and output safety
 
 Serval replaces `{{name}}` with the URL-decoded value of `name` in the query string. It does not escape the value, because it does not know the syntax of the surrounding text. Whoever writes the query string therefore controls that part of the output, and a client that executes the result should only request URLs from a source it trusts.
