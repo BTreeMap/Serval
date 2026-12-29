@@ -208,12 +208,13 @@ impl Repository {
         Ok(())
     }
 
-    pub async fn demote(&self, id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM admins WHERE id = $1")
+    /// `false`: was no admin.
+    pub async fn demote(&self, id: &str) -> Result<bool, sqlx::Error> {
+        let demoted = sqlx::query("DELETE FROM admins WHERE id = $1")
             .bind(id)
             .execute(&self.pool)
             .await?;
-        Ok(())
+        Ok(demoted.rows_affected() > 0)
     }
 
     pub async fn admins(&self) -> Result<Vec<String>, sqlx::Error> {

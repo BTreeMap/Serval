@@ -230,10 +230,12 @@ async fn run_admin(repo: &Repository, action: AdminAction) -> Result<()> {
             println!("Granted admin role to {user_id}.");
         }
         AdminAction::Demote { user_id } => {
-            repo.demote(&user_id)
-                .await
-                .context("failed to revoke admin role")?;
-            println!("Revoked admin role from {user_id}.");
+            let demoted = repo.demote(&user_id).await;
+            if demoted.context("failed to revoke admin role")? {
+                println!("Revoked admin role from {user_id}.");
+            } else {
+                println!("{user_id} does not hold the admin role.");
+            }
         }
         AdminAction::List => {
             let admins = repo.admins().await.context("failed to list admins")?;
