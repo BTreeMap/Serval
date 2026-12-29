@@ -32,11 +32,11 @@ export function App() {
     );
 }
 
-// `AUTH_MODE=none`, Cloudflare Access: first probe finds user already.
+// `AUTH_MODE=none`, Cloudflare Access: first probe finds user already. Without a mode page does not know where links lead.
 function SignedIn() {
-    const { me, loading } = useAuth();
+    const { me, mode, loading } = useAuth();
     if (loading) return null;
-    if (!me) return <SignIn />;
+    if (me === null || mode === null) return <SignIn />;
     return (
         <Routes>
             <Route path="/" element={<Home />} />

@@ -8,6 +8,7 @@ import {
 const OAUTH_STATE_KEY = "oauth_state";
 const OAUTH_NONCE_KEY = "oauth_nonce";
 const OAUTH_VERIFIER_KEY = "oauth_code_verifier";
+const OAUTH_PLACE_KEY = "oauth_place";
 const OAUTH_DISCOVERY_KEY = "oauth_discovery_cache";
 
 type DiscoveryCache = Record<string, OidcDiscoveryResponse>;
@@ -80,6 +81,7 @@ export async function beginAuthorizationFlow(config: OAuthFrontendConfig): Promi
     sessionStorage.setItem(OAUTH_STATE_KEY, state);
     sessionStorage.setItem(OAUTH_NONCE_KEY, nonce);
     sessionStorage.setItem(OAUTH_VERIFIER_KEY, verifier);
+    sessionStorage.setItem(OAUTH_PLACE_KEY, window.location.pathname + window.location.search);
 
     const authUrl = new URL(discovery.authorization_endpoint);
     authUrl.searchParams.set("response_type", "code");
@@ -131,14 +133,16 @@ export function selectBearerToken(response: OidcTokenResponse): string {
     return response.access_token;
 }
 
+/** `place`: address where sign-in began. */
 export async function completeAuthorizationFlow(params: {
     code: string;
     state: string;
     config: OAuthFrontendConfig;
-}): Promise<OidcTokenResponse> {
+}): Promise<{ tokens: OidcTokenResponse; place: string }> {
     const expectedState = sessionStorage.getItem(OAUTH_STATE_KEY);
     const codeVerifier = sessionStorage.getItem(OAUTH_VERIFIER_KEY);
     const expectedNonce = sessionStorage.getItem(OAUTH_NONCE_KEY);
+    const place = sessionStorage.getItem(OAUTH_PLACE_KEY) ?? "/";
 
     if (!expectedState || !codeVerifier) {
         throw new Error("The OAuth state is missing");
@@ -149,7 +153,7 @@ export async function completeAuthorizationFlow(params: {
     }
 
     const discovery = await getDiscoveryDocument(params.config.issuer_url);
-    const tokenResponse = await api.exchangeOidcCode({
+    const tokens = await api.exchangeOidcCode({
         tokenEndpoint: discovery.token_endpoint,
         code: params.code,
         clientId: params.config.client_id,
@@ -157,7 +161,7 @@ export async function completeAuthorizationFlow(params: {
         codeVerifier,
     });
 
-    const actualNonce = extractNonce(tokenResponse.id_token);
+    const actualNonce = extractNonce(tokens.id_token);
     if (expectedNonce && actualNonce && expectedNonce !== actualNonce) {
         throw new Error("The OAuth nonce does not match");
     }
@@ -166,5 +170,5 @@ export async function completeAuthorizationFlow(params: {
     sessionStorage.removeItem(OAUTH_NONCE_KEY);
     sessionStorage.removeItem(OAUTH_VERIFIER_KEY);
 
-    return tokenResponse;
+    return { tokens, place };
 }

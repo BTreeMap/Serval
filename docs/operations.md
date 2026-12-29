@@ -56,7 +56,7 @@ CLOUDFLARE_TEAM_DOMAIN=https://your-team.cloudflareaccess.com
 CLOUDFLARE_AUDIENCE=<Application Audience (AUD) tag>
 ```
 
-Create an Access application for the control plane's hostname and copy its AUD tag. Cloudflare authenticates the user and adds the signed header to each request, so a request that reaches port 8080 by another route lacks a valid header and gets 401.
+Create an Access application for the control plane's hostname and copy its AUD tag. Cloudflare authenticates the user and adds the signed header to each request, so a request that reaches port 8080 by another route lacks a valid header and gets 401. When a session of Cloudflare Access ends while the dashboard is open, the dashboard asks for a reload, which brings back the sign-in and keeps what was typed.
 
 ## Authorization
 

@@ -25,7 +25,7 @@ export function OAuthCallback() {
         if (mode !== "oauth" || refused || !code || !state) return;
         let left = false;
         trade(code, state).then(
-            () => left || navigate("/", { replace: true }),
+            (place) => left || navigate(place, { replace: true }),
             (cause: unknown) => left || setFailed(cause instanceof Error ? cause.message : "Sign-in failed"),
         );
         return () => {

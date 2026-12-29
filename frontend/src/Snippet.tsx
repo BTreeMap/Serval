@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { ExternalLink, Link as LinkIcon, Pencil } from "lucide-react";
-import { Button, CopyButton, CopyMenuItem, Empty, InPlace, Menu, MenuItem, Unread, Unroll, useAnswer, UserMenuItems, useStart, type Answer } from "noiseless";
+import { Button, CopyButton, CopyMenuItem, Empty, InPlace, Menu, MenuItem, Unroll, useAnswer, UserMenuItems, useStart } from "noiseless";
 import { api, deliveryUrl, type SnippetResponse, type SnippetSummary } from "./api";
 import { useStranger } from "./auth-context";
 import { Composer } from "./Composer";
@@ -9,41 +9,52 @@ import { serval } from "./emblem";
 import { changesFrom, type Draft } from "./lib/draft";
 import { NO_FILTERS, writeFilters } from "./lib/filters";
 import { Page } from "./Page";
-import { MISSING, reread, snippet, textOf, type OpenSnippet } from "./sources";
+import { changing, MISSING, reread, snippet, textOf } from "./sources";
 import { SnippetTile } from "./SnippetTile";
 import { titleOf } from "./title";
+import { Unread } from "./Unread";
 import { Versions } from "./Versions";
 
-// Router state: where Back leads, and pressed row.
+// Router state: list that was before, and pressed row.
 export interface SnippetState {
-    readonly list: string;
-    readonly snippet: SnippetSummary;
+    readonly list?: string;
+    readonly snippet?: SnippetSummary;
+    /** Edit was pressed on snippet's own page: browser's Back leads there. */
+    readonly isStep?: boolean;
 }
 
+interface Opened {
+    readonly id: string;
+    readonly from: SnippetState | null;
+}
+
+// Each asks for itself: form must not start from what page has shown for an hour.
 export function Snippet() {
     const { id = "" } = useParams<{ id: string }>();
     const editing = useMatch("/s/:id/edit") !== null;
     const from = useLocation().state as SnippetState | null;
-    const answer = useAnswer(snippet(id));
-    if (answer.value === null) {
-        return (
-            <Page back={`/${from?.list ?? ""}`}>
-                <Empty emblem={serval}>{MISSING}</Empty>
-            </Page>
-        );
-    }
-    return editing ? <Editing key={id} id={id} from={from} answer={answer as Answer<OpenSnippet>} /> : <Reading key={id} from={from} answer={answer as Answer<OpenSnippet>} />;
+    return editing ? <Editing key={id} id={id} from={from} /> : <Reading key={id} id={id} from={from} />;
 }
 
-function Reading({ from, answer }: { from: SnippetState | null; answer: Answer<OpenSnippet> }) {
+function Missing({ from }: { from: SnippetState | null }) {
+    return (
+        <Page back={`/${from?.list ?? ""}`} isStep={from?.list !== undefined}>
+            <Empty emblem={serval}>{MISSING}</Empty>
+        </Page>
+    );
+}
+
+function Reading({ id, from }: Opened) {
+    const answer = useAnswer(snippet(id));
     const { value: open } = answer;
+    if (open === null) return <Missing from={from} />;
     // Pressed row is enough for head, before first answer.
     const known = open?.detail ?? from?.snippet;
     return (
-        <Page back={`/${from?.list ?? ""}`}>
+        <Page back={`/${from?.list ?? ""}`} isStep={from?.list !== undefined}>
             {known && <Head snippet={known} from={from} text={open?.text} error={open && answer.error} />}
             {answer.tag === "failed" ? (
-                <Lost answer={answer} />
+                <Unread answer={answer} />
             ) : (
                 <Unroll ready={open !== undefined} paper={known !== undefined}>
                     <pre className="paper mono">{open?.text}</pre>
@@ -54,33 +65,29 @@ function Reading({ from, answer }: { from: SnippetState | null; answer: Answer<O
     );
 }
 
-const Lost = ({ answer }: { answer: { error: string; busy: boolean } }) => (
-    <Unread emblem={serval} busy={answer.busy}>
-        {answer.error}
-    </Unread>
-);
-
 // Fresh answer only: saving over old text could undo someone's work.
-function Editing({ id, from, answer }: { id: string; from: SnippetState | null; answer: Answer<OpenSnippet> }) {
+function Editing({ id, from }: Opened) {
+    const answer = useAnswer(snippet(id));
     const open = useStart(answer);
     const navigate = useNavigate();
     const start = useMemo<Draft | undefined>(
-        () => open && { title: open.detail.title ?? "", description: open.detail.description ?? "", content: open.text, contentType: open.detail.content_type },
+        () => (open ? { title: open.detail.title ?? "", description: open.detail.description ?? "", content: open.text, contentType: open.detail.content_type } : undefined),
         [open],
     );
-    const show = () => navigate(`/s/${id}`, { replace: true, state: from });
+    const show = () => void (from?.isStep ? navigate(-1) : navigate(`/s/${id}`, { replace: true, state: from }));
     const save = async (draft: Draft) => {
         const change = start && changesFrom(start, draft);
         if (change) {
-            await api.updateSnippet(id, change);
+            await changing(api.updateSnippet(id, change));
             await reread(id);
         }
         show();
     };
+    if (answer.value === null) return <Missing from={from} />;
     return (
-        <Page back={`/s/${id}`} state={from}>
+        <Page back={`/s/${id}`} state={from} isStep={from?.isStep}>
             {!start && answer.tag === "failed" ? (
-                <Lost answer={answer} />
+                <Unread answer={answer} />
             ) : (
                 <Unroll ready={start !== undefined} paper>
                     {start && <Composer start={start} action="Save" onSave={save} onCancel={show} />}
@@ -107,7 +114,7 @@ function Head({ snippet: known, from, text, error }: { snippet: SnippetResponse;
                 <CopyButton text={url} icon={LinkIcon}>
                     Copy link
                 </CopyButton>
-                <Button icon={Pencil} onClick={() => navigate(`/s/${id}/edit`, { state: from })}>
+                <Button icon={Pencil} onClick={() => navigate(`/s/${id}/edit`, { state: { ...from, isStep: true } satisfies SnippetState })}>
                     Edit
                 </Button>
                 <Menu ring>
