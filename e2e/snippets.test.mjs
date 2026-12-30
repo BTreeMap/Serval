@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TEXT, serval } from "./app.mjs";
-import { path, until } from "./world.mjs";
+import { ENGINE, path, until } from "./world.mjs";
 
 const CLOUD_CONFIG = "#cloud-config\nhostname: {{name}}\ntimezone: {{zone}}\npackages:\n  - git\n";
 
@@ -80,6 +80,7 @@ test("one file for many machines", (t) => path(t, serval(), async (w) => {
   await ann.row("cloud-init.yaml").locator("a.what").click();
   await ann.press("Edit");
   await ann.edits({ title: "first-boot.yaml" });
+  await ann.button("Edit").waitFor();
   await ann.link("Back").click();
   await ann.lists(["first-boot.yaml"]);
 }));
@@ -145,6 +146,15 @@ test("a long text", (t) => path(t, serval(), async (w) => {
   await ann.sees("Text is 3 characters too long");
   assert.deepEqual(await ann.wrong(), ["Text"]);
   assert.equal((await ann.field("Text").inputValue()).length, 2 * 1024 * 1024 + 3);
+  if (ENGINE !== "chromium") return;
+  // typing goes on after a log of 13,000 lines: one rule of style is enough to make Chromium look at each of them for each key
+  await ann.open();
+  await ann.writes({ text: `${"0123456789 ".repeat(7)}\n`.repeat(13_000) });
+  await ann.rests();
+  const pressed = performance.now();
+  await ann.field("Text").press("a");
+  await ann.rests();
+  assert.ok(performance.now() - pressed < 1000, `a key took ${performance.now() - pressed} ms`);
 }));
 
 test("what a person gets wrong", (t) => path(t, serval(), async (w) => {
@@ -166,10 +176,13 @@ test("what a person gets wrong", (t) => path(t, serval(), async (w) => {
   await ann.create({ ...draft, type: "x".repeat(300) });
   await ann.sees("44 characters too long");
   await ann.writes({ type: "text/x" });
-  w.judge.expect("400 POST /api/snippets");
-  await ann.create({ ...draft, text: "a\0b" });
-  await ann.sees("Contains a NUL character");
-  assert.deepEqual(await ann.wrong(), ["Text"]);
+  // Firefox lets nobody type that
+  if (ENGINE !== "firefox") {
+    w.judge.expect("400 POST /api/snippets");
+    await ann.create({ ...draft, text: "a\0b" });
+    await ann.sees("Contains a NUL character");
+    assert.deepEqual(await ann.wrong(), ["Text"]);
+  }
   await ann.creates(draft);
 
   // nothing changed, nothing saved

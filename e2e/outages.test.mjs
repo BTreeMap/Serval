@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { serval } from "./app.mjs";
-import { path } from "./world.mjs";
+import { ENGINE, path } from "./world.mjs";
 
 test("answers that get lost", (t) => path(t, serval(), async (w) => {
   const ann = await w.person("ann");
@@ -39,21 +39,32 @@ test("answers that get lost", (t) => path(t, serval(), async (w) => {
   await ann.press("Edit");
   w.lose(/^PATCH /, { isSilent: true });
   await ann.edits({ title: "more notes", text: "three" });
+  if (ENGINE === "webkit") {
+    // this one does not
+    await ann.sees("No response");
+    await ann.press("Save");
+  }
   await ann.shows("three");
   await ann.remembers([[5, false], [4, true], [3, true], [2, true], [1, true]]);
   // what was read before stands there, and page says that it is old
   await ann.goesHome();
   await ann.lists(["more notes"]);
-  // Pointer over a link reads ahead, and page itself asks again: neither gets an answer.
-  const isLost = (pattern) => [1, 2].forEach(() => w.lose(pattern));
   await ann.waits(4);
-  isLost(/^GET \/api\/snippets\/[\w-]{64}$/);
+  w.lose(/^GET \/api\/snippets\/[\w-]{64}$/, { always: true });
   await ann.row("more notes").locator("a.what").click();
   await ann.sees("No response");
   await ann.shows("three");
+  // form does not start from it. A failure of a moment ago would show there until page has asked again by itself
+  await ann.waits(4);
+  await ann.press("Edit");
+  await ann.button("Try again").waitFor();
+  w.loseNothing();
+  await ann.press("Try again");
+  await ann.button("Save").waitFor();
+  assert.equal(await ann.field("Text").inputValue(), "three");
   // list as well
   await ann.waits(4);
-  isLost(/^GET \/api\/snippets$/);
+  w.lose(/^GET \/api\/snippets$/, { always: true });
   await ann.goesHome();
   await ann.sees("No response");
   await ann.lists(["more notes"]);
@@ -63,6 +74,7 @@ test("a database that goes away and comes back", (t) => path(t, serval(), async 
   const ann = await w.person("ann");
   await ann.open();
   const often = await ann.creates({ title: "often read", text: "often {{n}}" }), rare = await ann.creates({ title: "rarely read", text: "rarely" });
+  await ann.lists(["rarely read", "often read"]);
   await w.judge.rest();
   // judge has read both: fresh server has read none
   await w.kill("SIGTERM");
@@ -82,6 +94,7 @@ test("a database that goes away and comes back", (t) => path(t, serval(), async 
   await ann.lists(["rarely read", "often read"]);
   await ann.open();
   await ann.sees("Request failed");
+  await ann.rests();
   w.mendDatabase();
   await ann.press("Try again");
   await ann.lists(["rarely read", "often read"]);

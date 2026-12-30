@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { extname } from "node:path";
 import { Hearing } from "./hearing.mjs";
+import { misfit } from "./history.mjs";
 import { delay } from "./world.mjs";
 
 export const NOBODY = "local-dev";
@@ -261,17 +262,9 @@ export class Judge extends Hearing {
       const is = snippet.versions[added.length + i];
       if (is?.text !== v.text || is.by !== v.by || (v.hash && is.hash !== v.hash)) odd(`has another past at version ${base.versions.length - i}`);
     });
-    const left = new Set(mine.filter((op) => op.kind !== "new" && op.text !== undefined));
-    const steps = new Set([base.versions[0].text, ...added.map((v) => v.text)]);
-    let last;
-    for (const version of added) {
-      const op = [...left].find((each) => each.text === version.text && each.by === version.by && !(last && each.end < last.start));
-      if (!op) odd(`has a version of ${version.by} that nobody asked for then: ${JSON.stringify(version.text?.slice(0, 80))}`);
-      left.delete(op);
-      last = op;
-    }
-    // text that was there already = no version
-    for (const op of left) if (op.ok && !steps.has(op.text)) odd(`never was ${JSON.stringify(op.text.slice(0, 80))}, though someone was told so`);
+    const texts = mine.filter((op) => op.kind !== "new" && op.text !== undefined).map((op) => ({ ...op, value: op.text }));
+    const why = misfit([base.versions[0], ...added].map((v) => v.text), added.map((v) => v.by), texts);
+    if (why) odd(why.lost ? `never was ${JSON.stringify(why.lost.text.slice(0, 80))} then, though someone was told so` : `has a version of ${added[why.step].by} that nobody asked for then: ${JSON.stringify(added[why.step].text?.slice(0, 80))}`);
     return snippet;
   }
 

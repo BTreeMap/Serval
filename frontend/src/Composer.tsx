@@ -8,7 +8,7 @@ import { CONTENT_TYPES, nameOf } from "./lib/kinds";
 import { templateCost } from "./lib/template-cost";
 import { useTyped } from "./lib/typed";
 
-export function Composer({ start, action, onSave, onCancel }: { start: Draft; action: string; onSave: (draft: Draft) => Promise<void>; onCancel?: () => void }) {
+export function Composer({ start, action, onSave, onCancel }: { start: Draft; action: string; onSave: (draft: Draft, isHere: () => boolean) => Promise<void>; onCancel?: () => void }) {
     const [draft, set] = useTyped(useAuth().me?.user_id, start);
     const { busy, error, errorAt, run, clear } = useAction(messageOf);
     // server names no field, and refuses little but text
@@ -21,7 +21,7 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
         e.preventDefault();
         if (busy) return;
         if (!draft.content) return text.current?.focus();
-        void run(async () => {
+        void run(async (isHere) => {
             for (const [field, value, most] of [
                 ["title", draft.title, SIZE.line],
                 ["description", draft.description, SIZE.note],
@@ -32,7 +32,7 @@ export function Composer({ start, action, onSave, onCancel }: { start: Draft; ac
             }
             const long = tooLong(draft.content, SIZE.text);
             if (long) throw new Invalid("text", `Text is ${long}`);
-            await onSave(draft);
+            await onSave(draft, isHere);
         });
     };
     const onKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {

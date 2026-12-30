@@ -22,7 +22,7 @@ cargo test --all-features
 
 ## End-to-end tests
 
-They start the server and, around it, everything that it has in a deployment: a proxy that signs people in as Cloudflare Access does or an OpenID Connect provider, browsers of several people, and machines that fetch texts with and without a cache of their own. All of it runs on one machine with Node.js, `psql` and Chromium, and needs no internet.
+They start the server and, around it, everything that it has in a deployment: a proxy that signs people in as Cloudflare Access does or an OpenID Connect provider, browsers of several people, and machines that fetch texts with and without a cache of their own. All of it runs on one machine with Node.js and `psql`, and needs no internet. People use Chromium or Firefox on a computer, or WebKit, the engine of Safari, on an iPhone's screen.
 
 A judge decides what is right. It hears every request that a browser sends and every answer, keeps its own record of all snippets and versions from the rules in `docs/`, and never looks into the server's code. Whoever made a change is no witness of it, so after each change the judge asks the server for all snippets as another admin, and fetches the changed text on the public port. When a flow ends, the server is stopped and started again, and everything has to be as before.
 
@@ -41,14 +41,14 @@ A judge decides what is right. It hears every request that a browser sends and e
 
 ```bash
 cargo build --release
-(cd e2e && npm ci && npx playwright-core install chromium)
+(cd e2e && npm ci && npx playwright-core install chromium firefox webkit)
 node --test 'e2e/*.test.mjs'
 ```
 
-`SERVAL` names another binary, and `CHROME` another browser. A test that fails prints every request and leaves pictures of all open tabs in `e2e/failed/`. Random use takes 40 seconds and prints its seed: `SEED=<number> SECONDS=600 node --test e2e/random.test.mjs` makes the same choices again, for longer.
+`SERVAL` names another binary, `ENGINE` another browser (`firefox` or `webkit`), and `CHROME` another Chromium. A test that fails prints every request and what each open tab shows, and leaves pictures of them in `e2e/failed/`. Random use takes 40 seconds and prints its seed: `SEED=<number> SECONDS=600 node --test e2e/random.test.mjs` makes the same choices again, for longer. `LAG=300` makes every request and every answer up to 0.3 s late, which shows a test that depends on timing.
 
 ## CI
 
-- Every pull request runs the unit, acceptance and upgrade tests on PostgreSQL 16, the oldest version that Serval supports. It also builds the image, starts it as the README does, and runs the end-to-end tests with the binary from it, on PostgreSQL 18.
+- Every pull request runs the unit, acceptance and upgrade tests on PostgreSQL 16, the oldest version that Serval supports. It also builds the image, starts it as the README does, and runs the end-to-end tests in all three browsers with the binary from it, on PostgreSQL 18.
 - On `main`, the same checks run on the image that is then published.
 - The Performance workflow runs the performance harness and the flamegraphs every night, and on `main` after a change of the server or its tests.

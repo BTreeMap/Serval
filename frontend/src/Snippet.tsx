@@ -75,18 +75,18 @@ function Editing({ id, from }: Opened) {
         [open],
     );
     const show = () => void (from?.isStep ? navigate(-1) : navigate(`/s/${id}`, { replace: true, state: from }));
-    const save = async (draft: Draft) => {
+    const save = async (draft: Draft, isHere: () => boolean) => {
         const change = start && changesFrom(start, draft);
         if (change) {
             await changing(api.updateSnippet(id, change));
             await reread(id);
         }
-        show();
+        if (isHere()) show();
     };
     if (answer.value === null) return <Missing from={from} />;
     return (
         <Page back={`/s/${id}`} state={from} isStep={from?.isStep}>
-            {!start && answer.tag === "failed" ? (
+            {!start && answer.error ? (
                 <Unread answer={answer} />
             ) : (
                 <Unroll ready={start !== undefined} paper>
