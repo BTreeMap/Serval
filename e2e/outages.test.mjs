@@ -49,16 +49,22 @@ test("answers that get lost", (t) => path(t, serval(), async (w) => {
   // what was read before stands there, and page says that it is old
   await ann.goesHome();
   await ann.lists(["more notes"]);
-  // Pointer over a link reads ahead, and page itself asks again: neither gets an answer.
-  const isLost = (pattern) => [1, 2].forEach(() => w.lose(pattern));
   await ann.waits(4);
-  isLost(/^GET \/api\/snippets\/[\w-]{64}$/);
+  w.lose(/^GET \/api\/snippets\/[\w-]{64}$/, { always: true });
   await ann.row("more notes").locator("a.what").click();
   await ann.sees("No response");
   await ann.shows("three");
+  // form does not start from it. A failure of a moment ago would show there until page has asked again by itself
+  await ann.waits(4);
+  await ann.press("Edit");
+  await ann.button("Try again").waitFor();
+  w.loseNothing();
+  await ann.press("Try again");
+  await ann.button("Save").waitFor();
+  assert.equal(await ann.field("Text").inputValue(), "three");
   // list as well
   await ann.waits(4);
-  isLost(/^GET \/api\/snippets$/);
+  w.lose(/^GET \/api\/snippets$/, { always: true });
   await ann.goesHome();
   await ann.sees("No response");
   await ann.lists(["more notes"]);

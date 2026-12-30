@@ -86,7 +86,7 @@ function Editing({ id, from }: Opened) {
     if (answer.value === null) return <Missing from={from} />;
     return (
         <Page back={`/s/${id}`} state={from} isStep={from?.isStep}>
-            {!start && answer.tag === "failed" ? (
+            {!start && answer.error ? (
                 <Unread answer={answer} />
             ) : (
                 <Unroll ready={start !== undefined} paper>
