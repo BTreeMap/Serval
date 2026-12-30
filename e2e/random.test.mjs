@@ -1,4 +1,5 @@
 // Random use of Serval. What people write, edit and look for, while others read it.
+import assert from "node:assert/strict";
 import { test } from "node:test";
 import { serval } from "./app.mjs";
 import { INCIDENTS, wander } from "./random.mjs";
@@ -62,8 +63,14 @@ test("random use", (t) => path(t, serval(), async (w) => {
   // no page is opened anew: each still does what it is for
   for (const [i, tab] of tabs.entries()) {
     await tab.page.keyboard.press("Escape");
-    if (await tab.button("Try again").isVisible()) await tab.press("Try again");
+    // what was under way ends, and what failed is there once it is asked again, but for a search that is too long
     await tab.rests();
+    const again = tab.button("Try again");
+    if ((await again.count()) && !(await tab.page.getByText(/too long$/).count())) {
+      await again.first().click();
+      await tab.rests();
+      assert.equal(await again.count(), 0);
+    }
     await tab.goesHome();
     // form still holds what they typed
     await tab.creates({ title: `last ${i}`, description: "", text: "last", type: "Plain text" });
