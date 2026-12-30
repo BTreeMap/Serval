@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { Judge, newestFirst } from "./judge.mjs";
 import { Person } from "./person.mjs";
-import { PATIENT, until } from "./world.mjs";
+import { ENGINE, PATIENT, until } from "./world.mjs";
 
 /** Public address of data plane. Only on this machine. */
 export const TEXT = "http://text.example.com";
@@ -102,12 +102,19 @@ class ServalPerson extends Person {
   async writes({ title, description, text, type }) {
     if (title !== undefined) await this.field("Title").fill(title);
     if (description !== undefined) await this.field("Description").fill(description);
-    if (text !== undefined) await this.field("Text").fill(text);
+    if (text !== undefined) await (ENGINE === "chromium" && text.length > 100_000 ? this.pastes(text) : this.field("Text").fill(text));
     if (type === undefined) return;
     // one of those that page knows, or whatever stands behind "Other"
     const isKnown = /^[A-Z]/.test(type);
     await this.page.getByLabel("Content type").selectOption(isKnown ? type : "Other\u2026");
     if (!isKnown) await this.field("Content type").fill(type);
+  }
+
+  /** As people bring a long text. `fill` goes another way, for which Chromium takes 5 GB. */
+  async pastes(text) {
+    await this.page.evaluate((text) => navigator.clipboard.writeText(text), text);
+    await this.field("Text").selectText();
+    await this.page.keyboard.press("ControlOrMeta+v");
   }
 
   async create(draft) {
