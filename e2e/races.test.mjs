@@ -89,3 +89,25 @@ test("one snippet, changed at two devices", (t) => path(t, serval(), async (w) =
   await ann.open();
   await ann.lists(["by key", "twice", "our notes"]);
 }));
+
+test("somebody who goes on while it saves", (t) => path(t, serval(), async (w) => {
+  const ann = await w.person("ann");
+  await ann.open();
+  const id = await ann.creates({ title: "notes", text: "one" });
+  await ann.open();
+  await ann.row("notes").locator("a.what").click();
+  await ann.press("Edit");
+  await ann.button("Save").waitFor();
+  w.lag = 1000;
+  // page reads snippet again once it is saved
+  const read = ann.page.waitForResponse((r) => r.request().method() === "GET" && r.url().endsWith(`/api/snippets/${id}`));
+  await ann.edits({ text: "two" });
+  await ann.goesHome();
+  await ann.writes({ text: "next" });
+  w.lag = 0;
+  await read;
+  await ann.lists(["notes"]);
+  assert.equal(new URL(ann.page.url()).pathname, "/");
+  assert.equal(await ann.field("Text").inputValue(), "next");
+  assert.equal((await w.judge.read(id)).body, "two");
+}));

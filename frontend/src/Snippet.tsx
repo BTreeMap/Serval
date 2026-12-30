@@ -75,13 +75,13 @@ function Editing({ id, from }: Opened) {
         [open],
     );
     const show = () => void (from?.isStep ? navigate(-1) : navigate(`/s/${id}`, { replace: true, state: from }));
-    const save = async (draft: Draft) => {
+    const save = async (draft: Draft, isHere: () => boolean) => {
         const change = start && changesFrom(start, draft);
         if (change) {
             await changing(api.updateSnippet(id, change));
             await reread(id);
         }
-        show();
+        if (isHere()) show();
     };
     if (answer.value === null) return <Missing from={from} />;
     return (
