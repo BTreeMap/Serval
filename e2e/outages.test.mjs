@@ -68,6 +68,7 @@ test("a database that goes away and comes back", (t) => path(t, serval(), async 
   const ann = await w.person("ann");
   await ann.open();
   const often = await ann.creates({ title: "often read", text: "often {{n}}" }), rare = await ann.creates({ title: "rarely read", text: "rarely" });
+  await ann.lists(["rarely read", "often read"]);
   await w.judge.rest();
   // judge has read both: fresh server has read none
   await w.kill("SIGTERM");
@@ -87,6 +88,7 @@ test("a database that goes away and comes back", (t) => path(t, serval(), async 
   await ann.lists(["rarely read", "often read"]);
   await ann.open();
   await ann.sees("Request failed");
+  await ann.rests();
   w.mendDatabase();
   await ann.press("Try again");
   await ann.lists(["rarely read", "often read"]);

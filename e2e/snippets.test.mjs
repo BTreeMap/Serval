@@ -80,6 +80,7 @@ test("one file for many machines", (t) => path(t, serval(), async (w) => {
   await ann.row("cloud-init.yaml").locator("a.what").click();
   await ann.press("Edit");
   await ann.edits({ title: "first-boot.yaml" });
+  await ann.button("Edit").waitFor();
   await ann.link("Back").click();
   await ann.lists(["first-boot.yaml"]);
 }));

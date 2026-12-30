@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { Judge, newestFirst } from "./judge.mjs";
 import { Person } from "./person.mjs";
-import { until } from "./world.mjs";
+import { PATIENT, until } from "./world.mjs";
 
 /** Public address of data plane. Only on this machine. */
 export const TEXT = "http://text.example.com";
@@ -19,7 +19,7 @@ class Cdn {
   #kept = new Map();
 
   constructor(w) {
-    this.server = http.createServer(async (q, r) => {
+    this.server = http.createServer(PATIENT, async (q, r) => {
       const kept = this.#kept.get(q.url);
       if (kept?.headers["cache-control"].includes("immutable")) return void r.writeHead(200, kept.headers).end(kept.body);
       const start = performance.now(), tag = kept?.headers.etag ?? q.headers["if-none-match"];

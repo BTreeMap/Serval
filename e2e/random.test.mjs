@@ -63,8 +63,10 @@ test("random use", (t) => path(t, serval(), async (w) => {
   for (const [i, tab] of tabs.entries()) {
     await tab.page.keyboard.press("Escape");
     if (await tab.button("Try again").isVisible()) await tab.press("Try again");
+    await tab.rests();
     await tab.goesHome();
-    await tab.creates({ title: `last ${i}`, text: "last" });
+    // form still holds what they typed
+    await tab.creates({ title: `last ${i}`, description: "", text: "last", type: "Plain text" });
   }
   await w.judge.rest();
   for (const tab of tabs) await tab.agrees();
