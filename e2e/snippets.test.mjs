@@ -146,6 +146,15 @@ test("a long text", (t) => path(t, serval(), async (w) => {
   await ann.sees("Text is 3 characters too long");
   assert.deepEqual(await ann.wrong(), ["Text"]);
   assert.equal((await ann.field("Text").inputValue()).length, 2 * 1024 * 1024 + 3);
+  if (ENGINE !== "chromium") return;
+  // typing goes on after a log of 13,000 lines: one rule of style is enough to make Chromium look at each of them for each key
+  await ann.open();
+  await ann.writes({ text: `${"0123456789 ".repeat(7)}\n`.repeat(13_000) });
+  await ann.rests();
+  const pressed = performance.now();
+  await ann.field("Text").press("a");
+  await ann.rests();
+  assert.ok(performance.now() - pressed < 1000, `a key took ${performance.now() - pressed} ms`);
 }));
 
 test("what a person gets wrong", (t) => path(t, serval(), async (w) => {
