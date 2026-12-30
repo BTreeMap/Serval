@@ -48,7 +48,7 @@ export const serval = ({ mode = "cloudflare", env = {}, database, isProviderAway
   ready: { api: /control_plane=\S+:(\d+)/, public: /data_plane=\S+:(\d+)/ },
   isBehindAccess: () => mode === "cloudflare",
   judge: (w) => new Judge(w, { isOpen: mode === "none", mayLackKeys: isProviderAway }),
-  names: (w) => [`MAP text.example.com:80 127.0.0.1:${w.cdn.server.address().port}`],
+  names: (w) => ({ "text.example.com": w.cdn.server.address().port }),
   person: (w, page, name) => new ServalPerson(w, page, name),
   async env(w) {
     const { provider } = w;

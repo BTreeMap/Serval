@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TEXT, serval } from "./app.mjs";
-import { path, until } from "./world.mjs";
+import { ENGINE, path, until } from "./world.mjs";
 
 const CLOUD_CONFIG = "#cloud-config\nhostname: {{name}}\ntimezone: {{zone}}\npackages:\n  - git\n";
 
@@ -166,10 +166,13 @@ test("what a person gets wrong", (t) => path(t, serval(), async (w) => {
   await ann.create({ ...draft, type: "x".repeat(300) });
   await ann.sees("44 characters too long");
   await ann.writes({ type: "text/x" });
-  w.judge.expect("400 POST /api/snippets");
-  await ann.create({ ...draft, text: "a\0b" });
-  await ann.sees("Contains a NUL character");
-  assert.deepEqual(await ann.wrong(), ["Text"]);
+  // Firefox lets nobody type that
+  if (ENGINE !== "firefox") {
+    w.judge.expect("400 POST /api/snippets");
+    await ann.create({ ...draft, text: "a\0b" });
+    await ann.sees("Contains a NUL character");
+    assert.deepEqual(await ann.wrong(), ["Text"]);
+  }
   await ann.creates(draft);
 
   // nothing changed, nothing saved

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { serval } from "./app.mjs";
-import { path } from "./world.mjs";
+import { ENGINE, path } from "./world.mjs";
 
 test("answers that get lost", (t) => path(t, serval(), async (w) => {
   const ann = await w.person("ann");
@@ -39,6 +39,11 @@ test("answers that get lost", (t) => path(t, serval(), async (w) => {
   await ann.press("Edit");
   w.lose(/^PATCH /, { isSilent: true });
   await ann.edits({ title: "more notes", text: "three" });
+  if (ENGINE === "webkit") {
+    // this one does not
+    await ann.sees("No response");
+    await ann.press("Save");
+  }
   await ann.shows("three");
   await ann.remembers([[5, false], [4, true], [3, true], [2, true], [1, true]]);
   // what was read before stands there, and page says that it is old
